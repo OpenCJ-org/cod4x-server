@@ -588,6 +588,7 @@ extern cvar_t* sv_reconnectlimit;
 extern cvar_t* sv_wwwDlDisconnected;
 extern cvar_t* sv_allowDownload;
 extern cvar_t* sv_wwwDownload;
+extern cvar_t* sv_wwwDownloadKey;
 extern cvar_t* sv_autodemorecord;
 extern cvar_t* sv_modStats;
 extern cvar_t* sv_password;

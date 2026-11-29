@@ -72,6 +72,7 @@ cvar_t	*sv_queryIgnoreTime;
 cvar_t	*sv_privatePassword;		// password for the privateClient slots
 cvar_t	*sv_allowDownload;
 cvar_t	*sv_wwwDownload;
+cvar_t *sv_wwwDownloadKey;
 cvar_t	*sv_wwwBaseURL;
 cvar_t	*sv_wwwDlDisconnected;
 cvar_t	*sv_voice;
@@ -3099,6 +3100,8 @@ void SV_InitCvarsOnce(void){
 
     sv_allowDownload = Cvar_RegisterBool("sv_allowDownload", qtrue, 1, "Allow clients to download gamefiles from server");
     sv_maxDownloadRate = Cvar_RegisterInt("sv_maxDownloadRate", 1024, 128, 8192, 0, "Rate in kilobytes all clients can together receive when downloading from server");
+    sv_wwwDownloadKey = Cvar_RegisterString("sv_wwwDownloadKey", "", 0,
+        "Private signing key for game-authorized fast downloads; never sent as server info");
     sv_wwwDownload = Cvar_RegisterBool("sv_wwwDownload", qfalse, 1, "Enable http download");
     sv_wwwBaseURL = Cvar_RegisterString("sv_wwwBaseURL", "", 1, "The base url to files for downloading from the HTTP-Server");
     sv_wwwDlDisconnected = Cvar_RegisterBool("sv_wwwDlDisconnected", qfalse, 1, "Should clients stay connected while downloading from a HTTP-Server?");

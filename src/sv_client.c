@@ -42,6 +42,8 @@
 #include "hl2rcon.h"
 #include "sv_auth.h"
 #include "sec_crypto.h"
+#include "sv_fastdownload.h"
+#include <time.h>
 #include "g_public.h"
 
 #include "sapi.h"
@@ -1387,11 +1389,29 @@ Send the client the full url of the http/ftp download server
 ==================
 */
 
-void SV_WWWRedirect(client_t *cl, msg_t *msg){
+static qboolean SV_PrepareWWWDownload(client_t *client)
+{
+    if (sv_wwwDownloadKey->string[0])
+    {
+        time_t now = time(NULL);
+        if (now < 0)
+        {
+            return qfalse;
+        }
+        return SV_SignedDownloadURL(sv_wwwBaseURL->string, sv_wwwDownloadKey->string,
+                                    client->downloadName, NET_AdrToStringShort(&client->netchan.remoteAddress),
+                                    (uint64_t)now, client->wwwDownloadURL, sizeof(client->wwwDownloadURL));
+    }
+    int length = snprintf(client->wwwDownloadURL, sizeof(client->wwwDownloadURL), "%s/%s",
+                          sv_wwwBaseURL->string, client->downloadName);
+    return length >= 0 && (size_t)length < sizeof(client->wwwDownloadURL);
+}
 
-    Com_sprintf(cl->wwwDownloadURL, sizeof(cl->wwwDownloadURL), "%s/%s", sv_wwwBaseURL->string, cl->downloadName);
-
-    Com_Printf(CON_CHANNEL_SERVER,"Redirecting client '%s' to %s\n", cl->name, cl->wwwDownloadURL);
+void SV_WWWRedirect(client_t *cl, msg_t *msg)
+{
+    // Signed URLs are short-lived credentials; keep them out of console and game logs.
+    Com_Printf(CON_CHANNEL_SERVER, "Redirecting client '%s' to fast download for %s\n",
+               cl->name, cl->downloadName);
 
     cl->wwwDownloadStarted = qtrue;
 
@@ -1441,7 +1461,16 @@ __cdecl void SV_WriteDownloadToClient( client_t *cl ) {
 		// DHM - Nerve
 		// CVE-2006-2082
 		// validate the download against the list of pak files
-		if ( !FS_VerifyPak( cl->downloadName ) ) {
+        // Managed downloads expose the active map and loaded mod assets only. The
+        // legacy verifier accepts arbitrary usermaps paths, which would let a
+        // public server leak private maps sharing the same asset directory.
+        // Steam-group admission can bypass the normal password rejection. It must
+        // never grant protected file access without actual join-password validation.
+        qboolean managed_path_allowed = !sv_wwwDownloadKey->string[0] ||
+            (SV_DownloadPathAllowed(cl->downloadName, sv_mapname->string) &&
+             (!sv_password->string[0] || cl->hasValidPassword));
+        if (!managed_path_allowed || !FS_VerifyPak(cl->downloadName))
+        {
    			// will drop the client and leave it hanging on the other side. good for him
 			SV_DropClient( cl, "illegal download request" );
 			return;
@@ -1483,7 +1512,11 @@ __cdecl void SV_WriteDownloadToClient( client_t *cl ) {
 
 		Com_Printf(CON_CHANNEL_SERVER, "clientDownload: %d : begining \"%s\"\n", cl - svs.clients, cl->downloadName );
 
-		if(sv_wwwDownload->boolean && cl->wwwDownload && !cl->wwwDl_failed){
+        // The connected client's join authorization and FS_VerifyPak check above must
+        // precede signing. HTTP clients cannot request tickets themselves.
+        if (sv_wwwDownload->boolean && cl->wwwDownload && !cl->wwwDl_failed &&
+            SV_PrepareWWWDownload(cl))
+        {
 			MSG_WriteByte(&msg, DLSUBCMD_FILEINIT);
 			MSG_WriteLong(&msg, cl->downloadSize);
 			SV_WriteChecksumInfo(&msg, cl->downloadName);
