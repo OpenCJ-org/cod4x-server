@@ -36,8 +36,9 @@ bin/main/*
 bin/zone/*
 bin/serverstatus.xml
 bin/main_shared/*
-bin/cod4x18_dedrun
-bin/cod4x18_dedrun_dbg
+# Generated engine executables; custom TARGETNAME also reaches the nested TomCrypt make.
+/bin/cod4x18_*
+/src/tomcrypt/cod4x18_*
 src/steam_api/
 lib/*.a
 
