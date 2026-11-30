@@ -223,6 +223,33 @@ const char* Sys_GetCommandline( void )
 
 /*
 =================
+Sys_SignalDisconnectMessage
+
+OpenCJ: the text players see in their disconnect dialog. A stop request
+(docker stop, Ctrl+C, a hangup) comes from an operator restarting or updating
+the server; every other caught signal is a crash, after which the container is
+restarted automatically.
+=================
+*/
+static const char* Sys_SignalDisconnectMessage( int signal )
+{
+	qboolean stopRequested = ( signal == SIGTERM || signal == SIGINT );
+#ifndef _WIN32
+	if( signal == SIGHUP )
+	{
+		stopRequested = qtrue;
+	}
+#endif
+	if( stopRequested )
+	{
+		return "The server is restarting for an update or maintenance.\nPlease reconnect in a minute.";
+	}
+	return "The server crashed and is restarting.\nPlease reconnect in a minute.";
+}
+
+
+/*
+=================
 Sys_DoSignalAction
 =================
 */
@@ -249,7 +276,7 @@ void Sys_DoSignalAction( int signal, const char* sigstring )
 		signalcaught = qtrue;
 		Sys_BeginShutdownWatchdog();
 		Com_Printf(CON_CHANNEL_SYSTEM,"Server received signal: %s\nShutting down server...\n", sigstring);
-		Com_sprintf(termmsg, sizeof(termmsg), "\nServer received signal: %s\nTerminating server...", sigstring);
+		Com_sprintf(termmsg, sizeof(termmsg), "\n%s", Sys_SignalDisconnectMessage(signal));
 		SV_Shutdown( termmsg );
 		SV_SApiShutdown();
 		Sys_EnterCriticalSection( 2 );
