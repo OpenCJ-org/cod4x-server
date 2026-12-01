@@ -950,6 +950,47 @@ __cdecl void SV_DropClientNoNotify( client_t *drop, const char *reason )
 
 
 
+// OpenCJ: movement commands dated further ahead of server time than this are
+// dropped before anything runs for them. A client's command time follows the
+// server time it last received, so a normal client is ahead by a fraction of a
+// second at most, and the game simulates at most 200 ms ahead anyway.
+// SV_ClientThink already refuses more than 20 seconds, but a command it refused
+// was never remembered as the last command: one client could repeat it without
+// end, and every copy still cost a log line and the OpenCJ script hook.
+#define MAX_USERCMD_LEAD_MS 5000
+// However many commands are dropped, one client causes one log line in this time.
+#define USERCMD_LEAD_LOG_INTERVAL_MS 10000
+// Server time from which the next dropped command of a client slot is logged.
+static int usercmdLeadLogDueTime[MAX_CLIENTS];
+
+/*
+==================
+SV_IsUsercmdTimeAcceptable
+
+OpenCJ: whether a movement command's time is close enough to server time for
+the command to be run. A refused command is reported in the log, at most once
+per log interval for each client. Old times are not this check's concern.
+==================
+*/
+qboolean SV_IsUsercmdTimeAcceptable( client_t *cl, int commandServerTime ) {
+	int clientNum;
+	qboolean logIsDue;
+
+	if ( commandServerTime <= svs.time + MAX_USERCMD_LEAD_MS ) {
+		return qtrue;
+	}
+
+	clientNum = cl - svs.clients;
+	// A due time far in the future is left over from before server time restarted.
+	logIsDue = svs.time >= usercmdLeadLogDueTime[clientNum]
+		|| usercmdLeadLogDueTime[clientNum] - svs.time > USERCMD_LEAD_LOG_INTERVAL_MS;
+	if ( logIsDue ) {
+		usercmdLeadLogDueTime[clientNum] = svs.time + USERCMD_LEAD_LOG_INTERVAL_MS;
+		Com_Printf(CON_CHANNEL_SERVER, "Dropping movement commands from client %s dated more than %i ms ahead of server time\n", cl->name, MAX_USERCMD_LEAD_MS );
+	}
+	return qfalse;
+}
+
 /*
 ==================
 SV_UserMove
@@ -1080,10 +1121,10 @@ __optimize3 __regparm3 void SV_UserMove( client_t *cl, msg_t *msg, qboolean delt
 		if ( cmds[i].serverTime > cmds[cmdCount - 1].serverTime ) {
 			continue;
 		}
-		// extremely lagged or cmd from before a map_restart
-		//if ( cmds[i].serverTime > svs.time + 3000 ) {
-		//	continue;
-		//}
+		// OpenCJ: a command dated too far ahead is dropped whole (see MAX_USERCMD_LEAD_MS).
+		if ( !SV_IsUsercmdTimeAcceptable( cl, cmds[i].serverTime ) ) {
+			continue;
+		}
 		// don't execute if this is an old cmd which is already executed
 		// these old cmds are included when cl_packetdup > 0
 		if ( cmds[i].serverTime <= cl->lastUsercmd.serverTime ) {   // Q3_MISSIONPACK

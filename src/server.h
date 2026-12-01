@@ -776,6 +776,7 @@ void __cdecl SV_ScriptUsage_f(void);
 void __cdecl SV_BeginClientSnapshot( client_t *cl, msg_t* msg);
 void __cdecl SV_EndClientSnapshot( client_t *cl, msg_t* msg);
 void __cdecl SV_ClientThink( client_t *cl, usercmd_t * );
+qboolean SV_IsUsercmdTimeAcceptable( client_t *cl, int commandServerTime );
 void SV_SpawnServer(const char* levelname);
 void __cdecl SV_SetGametype( void );
 void __cdecl SV_InitCvars( void );
