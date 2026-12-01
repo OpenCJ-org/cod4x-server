@@ -82,6 +82,9 @@ static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
 
 // Player objectives
 objective_t opencj_playerObjectives[MAX_CLIENTS][16];
+// Objectives each player has: the second dimension of the table above.
+static const int OBJECTIVES_PER_PLAYER =
+    sizeof(opencj_playerObjectives[0]) / sizeof(opencj_playerObjectives[0][0]);
 
 /**************************************************************************
  * Forward declarations for static functions                              *
@@ -99,6 +102,13 @@ static void Gsc_GetConfigStringByIndex();
 /**************************************************************************
  * Static functions                                                       *
  **************************************************************************/
+
+// The script methods below index per-client tables with the entity number. Scripts
+// can call a method on any entity, so everything but a client slot is refused.
+static bool isClientEntity(scr_entref_t entity)
+{
+    return entity.classnum == 0 && entity.entnum < MAX_CLIENTS;
+}
 
 static void PlayerCmd_ClientCommand(scr_entref_t arg)
 {
@@ -243,6 +253,11 @@ static void PlayerCmd_RenameClient(scr_entref_t arg)
 
 static void PlayerCmd_StartRecord(scr_entref_t arg)
 {
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
     if (arg.classnum)
     {
         Scr_ObjectError("Not an entity");
@@ -270,6 +285,11 @@ static void PlayerCmd_StartRecord(scr_entref_t arg)
 
 static void PlayerCmd_StopRecord(scr_entref_t arg)
 {
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
     if (arg.classnum)
     {
         Scr_ObjectError("Not an entity");
@@ -285,6 +305,11 @@ static void PlayerCmd_StopRecord(scr_entref_t arg)
 
 static void PlayerCmd_allowElevate(scr_entref_t arg)
 {
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
     if (arg.classnum)
     {
         Scr_ObjectError("Not an entity");
@@ -303,6 +328,11 @@ static void PlayerCmd_allowElevate(scr_entref_t arg)
 
 static void PlayerCmd_EnableWASDCallback(scr_entref_t arg)
 {
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
     if (arg.classnum)
     {
         Scr_ObjectError("Not an entity");
@@ -315,6 +345,11 @@ static void PlayerCmd_EnableWASDCallback(scr_entref_t arg)
 
 static void PlayerCmd_DisableWASDCallback(scr_entref_t arg)
 {
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
     if (arg.classnum)
     {
         Scr_ObjectError("Not an entity");
@@ -328,7 +363,7 @@ static void PlayerCmd_DisableWASDCallback(scr_entref_t arg)
 extern void SetObjectiveIcon(objective_t *, unsigned int);
 void PlayerCmd_Objective_Add(scr_entref_t id)
 {
-	if (id.classnum)
+	if (!isClientEntity(id))
 	{
 		Scr_Error(va("gsc_player_objective_player_add() entity %i is not a player", id.entnum));
 		Scr_AddUndefined();
@@ -342,9 +377,9 @@ void PlayerCmd_Objective_Add(scr_entref_t id)
 	}
 
 	int objective_number = Scr_GetInt(0);
-	if ((objective_number < 0) || (objective_number >= (int)sizeof(opencj_playerObjectives[0])))
+	if ((objective_number < 0) || (objective_number >= OBJECTIVES_PER_PLAYER))
 	{
-		Scr_ParamError(0, va("index %i is an illegal objective index. Valid indexes are 0 to %i\n", objective_number, sizeof(opencj_playerObjectives[0]) - 1));
+		Scr_ParamError(0, va("index %i is an illegal objective index. Valid indexes are 0 to %i\n", objective_number, OBJECTIVES_PER_PLAYER - 1));
 	}
 
 	objective_t *obj = &opencj_playerObjectives[id.entnum][objective_number];
@@ -403,7 +438,7 @@ void PlayerCmd_Objective_Add(scr_entref_t id)
 
 void PlayerCmd_Objective_Delete(scr_entref_t id)
 {
-	if (id.classnum)
+	if (!isClientEntity(id))
 	{
 		Scr_Error(va("gsc_player_objective_player_delete() entity %i is not a player", id));
 		Scr_AddUndefined();
@@ -411,9 +446,9 @@ void PlayerCmd_Objective_Delete(scr_entref_t id)
 	}
 
 	int objective_number = Scr_GetInt(0);
-	if ((objective_number < 0) || (objective_number >= (int)sizeof(opencj_playerObjectives[0])))
+	if ((objective_number < 0) || (objective_number >= OBJECTIVES_PER_PLAYER))
 	{
-		Scr_ParamError(0, va("index %i is an illegal objective index. Valid indexes are 0 to %i\n", objective_number, 15));
+		Scr_ParamError(0, va("index %i is an illegal objective index. Valid indexes are 0 to %i\n", objective_number, OBJECTIVES_PER_PLAYER - 1));
 	}
 	objective_t *obj = &opencj_playerObjectives[id.entnum][objective_number];
 
@@ -1195,6 +1230,12 @@ static void Gsc_GetConfigStringByIndex()
     }
 
     int index = Scr_GetInt(0);
+    // The engine stops the whole server on an index outside its table.
+    if (index < 0 || index >= MAX_CONFIGSTRINGS)
+    {
+        Scr_AddUndefined();
+        return;
+    }
     SV_GetConfigstring(index, buf, sizeof(buf));
 
     if (buf[0] == '\0')
