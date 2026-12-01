@@ -308,7 +308,10 @@ qboolean __cdecl Jump_Check(pmove_t *pm, pml_t *pml)
     result = 0;
   }
 */
-  Jump_Start(pm, pml, jump_height->value);
+  // Use the player's own height (setjumpheight) for the take-off speed as well as
+  // the height limits; with the global value a raised height changed only the limits,
+  // and the client, which predicts with the value it was sent, disagreed.
+  Jump_Start(pm, pml, Jump_GetHeight(ps));
   Jump_AddSurfaceEvent(ps, pml);
   if ( ps->pm_flags & PMF_LADDER )
   {
