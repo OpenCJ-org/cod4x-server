@@ -730,6 +730,8 @@ void opencj_init(void)
     opencj_callbacks[OPENCJ_CB_ONGROUND_CHANGE]         = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_OnGroundChange",            qfalse);
     opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED]          = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_PlayerBounced",             qfalse);
     opencj_callbacks[OPENCJ_CB_ON_PLAYER_ELE]           = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_OnElevate",                 qfalse);
+    opencj_callbacks[OPENCJ_CB_FASTFRAMES] = GScr_LoadScriptAndLabel(
+        "maps/mp/gametypes/_callbacksetup", "CodeCallback_FastFrames", qfalse);
 }
 
 int opencj_getCallback(opencj_callback_t callbackType)
@@ -933,6 +935,28 @@ static void reportMovementInput(client_t *client, const usercmd_t *movementComma
     }
 }
 
+// Report frames that ran faster than the run's FPS category allows, even briefly.
+// Runs after the engine simulated this command, so the command time is the frame
+// time the physics used, after limiting commands that claim to be from the future.
+static void reportFastFrames(client_t *client)
+{
+    int clientNum = client - svs.clients;
+    FastFrameReport report;
+    if (!opencj_observeFrameTime(clientNum, client->gentity->client->ps.commandTime, &report))
+    {
+        return;
+    }
+    if (opencj_callbacks[OPENCJ_CB_FASTFRAMES])
+    {
+        // Script arguments are pushed in reverse order.
+        Scr_AddBool(report.haxForMixRun);
+        Scr_AddInt(report.modeFor125Run);
+        short callbackThread = Scr_ExecEntThread(
+            client->gentity, opencj_callbacks[OPENCJ_CB_FASTFRAMES], 2);
+        Scr_FreeThread(callbackThread);
+    }
+}
+
 void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
 {
     if (!client || !ucmd || !client->gentity || !client->gentity->client)
@@ -961,6 +985,12 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
     {
         opencj_observeMovement(&gclient->ps, ucmd);
         reportMovementInput(client, ucmd);
+        reportFastFrames(client);
+    }
+    else
+    {
+        // Not playing (spectating, dead or intermission): restart measuring on return.
+        opencj_forgetFrameTime(clientNum);
     }
 
     // 2. Buttons pressed reporting

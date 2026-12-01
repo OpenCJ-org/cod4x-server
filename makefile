@@ -319,6 +319,9 @@ plugins:
 $(OBJ_DIR)/opencj_main.o: $(OPENCJ_EXT_DIR)/functions.hpp $(OPENCJ_EXT_DIR)/gsc_custom_mysql.hpp
 $(OBJ_DIR)/gsc_custom_mysql.o $(OBJ_DIR)/mysql_async_pool.o: $(OPENCJ_EXT_DIR)/mysql_async_pool.hpp
 
+$(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_fps.o $(OBJ_DIR)/gsc_custom_player.o: \
+	$(OPENCJ_EXT_DIR)/opencj_fps.hpp $(OPENCJ_EXT_DIR)/opencj_fps_evidence.hpp
+
 $(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_movement.o: \
 	$(OPENCJ_EXT_DIR)/opencj_movement.hpp \
 	$(OPENCJ_EXT_DIR)/opencj_strafe_logic.hpp \
