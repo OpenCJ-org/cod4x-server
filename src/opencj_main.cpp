@@ -79,6 +79,12 @@ bool opencj_clientCanBounce[MAX_CLIENTS];
 float opencj_clientBouncePrevVelocity[MAX_CLIENTS];
 // Height monitoring
 static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
+// RPG push: firing a rocket launcher pushes the shooter against the aim direction
+// at this speed, in units per second (Ext_ApplyRPGPush).
+static const float RPG_PUSH_SPEED_STOCK = 64.0f; // the stock engine's fixed push
+// Catches script mistakes such as a misplaced decimal point; far above any push in use.
+static const float RPG_PUSH_SPEED_MAX = 1000.0f;
+static float opencj_rpgPushSpeed[MAX_CLIENTS];
 
 // Player objectives
 objective_t opencj_playerObjectives[MAX_CLIENTS][16];
@@ -324,6 +330,38 @@ static void PlayerCmd_allowElevate(scr_entref_t arg)
             opencj_isPlayerElevating[entityNum] = false;
         }
     }
+}
+
+// GSC: self setRPGPushSpeed(<speed>). Sets how fast firing a rocket launcher pushes
+// this player against the aim direction, in units per second (stock: 64). Returns
+// false and keeps the current speed when the speed is outside 0..RPG_PUSH_SPEED_MAX.
+// The speed returns to the stock value when a player connects to the slot.
+static void PlayerCmd_SetRPGPushSpeed(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    float pushSpeed = Scr_GetFloat(0);
+    // Written as a range check so that NaN is rejected too.
+    bool isValidSpeed = pushSpeed >= 0.0f && pushSpeed <= RPG_PUSH_SPEED_MAX;
+    if (isValidSpeed)
+    {
+        opencj_rpgPushSpeed[arg.entnum] = pushSpeed;
+    }
+    Scr_AddBool(isValidSpeed);
+}
+
+// GSC: self getRPGPushSpeed(). Returns this player's RPG push speed in units per second.
+static void PlayerCmd_GetRPGPushSpeed(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    Scr_AddFloat(opencj_rpgPushSpeed[arg.entnum]);
 }
 
 static void PlayerCmd_EnableWASDCallback(scr_entref_t arg)
@@ -668,6 +706,7 @@ void opencj_init(void)
     {
         opencj_initMovement(clientNum);
         gsc_saveposition_initclient(clientNum);
+        opencj_rpgPushSpeed[clientNum] = RPG_PUSH_SPEED_STOCK;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -773,6 +812,8 @@ void opencj_addMethodsAndFunctions(void)
     Scr_AddMethod("getspectatorlist",       Gsc_GetFollowersAndMe,              qfalse);
     Scr_AddMethod("followplayer",           PlayerCmd_FollowPlayer,             qfalse);
     Scr_AddMethod("allowelevate",           PlayerCmd_allowElevate,             qfalse);
+    Scr_AddMethod("setrpgpushspeed",        PlayerCmd_SetRPGPushSpeed,          qfalse);
+    Scr_AddMethod("getrpgpushspeed",        PlayerCmd_GetRPGPushSpeed,          qfalse);
     Scr_AddMethod("enablewasdcallback",     PlayerCmd_EnableWASDCallback,       qfalse);
     Scr_AddMethod("disablewasdcallback",    PlayerCmd_DisableWASDCallback,      qfalse);
     Scr_AddMethod("player_onconnect",       opencj_onConnect,                   qfalse);
@@ -813,6 +854,8 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_clientOnGround[id.entnum] = false;
     opencj_clientCanBounce[id.entnum] = false;
     opencj_clientBouncePrevVelocity[id.entnum] = 0.0f;
+    // A new player in this slot must not keep the previous player's push.
+    opencj_rpgPushSpeed[id.entnum] = RPG_PUSH_SPEED_STOCK;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1264,6 +1307,24 @@ void Ext_RPGFiredCallback(gentity_t *player, gentity_t *rpg)
         int threadId = Scr_ExecEntThread(player, callback, 4);
         Scr_FreeThread(threadId);
     }
+}
+
+// Called by ASM in Weapon_RocketLauncher_Fire right after the rocket spawns, only
+// when the shooter has a client. Pushes the shooter against the aim direction at the
+// player's RPG push speed; the stock engine used a fixed 64 here. This runs on the
+// server only, so clients see the push in the next snapshot, as with the stock push.
+void Ext_ApplyRPGPush(gentity_t *shooter, const float *aimForward)
+{
+    int clientNum = shooter->s.number;
+    float pushSpeed = RPG_PUSH_SPEED_STOCK;
+    // Only client entities reach this, so the number is a client slot. Keep the
+    // stock push rather than read outside the table if that ever stops holding.
+    if (clientNum >= 0 && clientNum < MAX_CLIENTS)
+    {
+        pushSpeed = opencj_rpgPushSpeed[clientNum];
+    }
+    float *velocity = shooter->client->ps.velocity;
+    VectorMA(velocity, -pushSpeed, aimForward, velocity);
 }
 
 void Ext_WeaponFiredCallback(gentity_t *player)

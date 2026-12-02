@@ -55,6 +55,7 @@
 	extern G_AntiLag_RestoreClientPos
 	extern Bot_SetBotWeapon
 	extern Ext_RPGFiredCallback
+	extern Ext_ApplyRPGPush
 	extern Ext_WeaponFiredCallback
 
 ;Exports of g_weapon:
@@ -1432,19 +1433,20 @@ Weapon_RocketLauncher_Fire_30:
 	mov edx, [eax+0x15c]
 	test edx, edx
 	jz Weapon_RocketLauncher_Fire_20
-	lea eax, [edx+0x28]
-	movss xmm1, dword [_float__64_00000000]
-	movss xmm0, dword [ebx]
-	mulss xmm0, xmm1
-	addss xmm0, [edx+0x28]
-	movss [edx+0x28], xmm0
-	movss xmm0, dword [esi]
-	mulss xmm0, xmm1
-	addss xmm0, [eax+0x4]
-	movss [eax+0x4], xmm0
-	mulss xmm1, [edi]
-	addss xmm1, [eax+0x8]
-	movss [eax+0x8], xmm1
+; OpenCJ marker (per-player RPG push)
+; The stock code added a fixed -64 * forward to the shooter's velocity here.
+; eax = shooter entity, ebx = weaponParms (its first field is the aim forward),
+; ecx = the rocket, returned below, so pushad keeps it.
+    pushad                      ; Keep every register for the code below
+    mov esi, esp                ; esi survives the C call; restores esp for popad
+    and esp, 0xfffffff0         ; Align the stack: the C code may use aligned SSE stores
+    sub esp, 0x8                ; Keep 16-byte alignment after the two arguments
+    push ebx                    ; Pass const float* aim forward (reverse order)
+    push eax                    ; Pass gentity_s* shooter
+    call Ext_ApplyRPGPush
+    mov esp, esi
+    popad
+; End marker (per-player RPG push)
 Weapon_RocketLauncher_Fire_20:
 	mov eax, ecx
 	add esp, 0x9c
@@ -1578,7 +1580,6 @@ _float_1_50000000:		dd 0x3fc00000	; 1.5
 _double_0_01745329:		dq 0x3f91df46a2529d39	; 0.0174533
 _float_16_00000000:		dd 0x41800000	; 16
 _float_360_00000000:		dd 0x43b40000	; 360
-_float__64_00000000:		dd 0xc2800000	; -64
 
 align   16,db 0
 _data16_80000000:		dd 0x80000000, 0x0, 0x0, 0x0	; DQWORD
