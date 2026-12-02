@@ -873,9 +873,24 @@ void opencj_onFrame(void)
     //mysql_handle_result_callbacks();
 }
 
+// Sprint never runs out on OpenCJ. The engine ends a sprint after BG_GetMaxSprintTime, which
+// cannot exceed 16383 ms because sprintStartMaxLength is sent to clients in 14 bits. While a
+// player sprints, move the sprint's start up to their latest command, so the time left stays
+// full. The start time is sent in every snapshot and the client predicts from it, so the
+// client's sprint never runs out either. Runs before the player's next command is simulated.
 void opencj_onClientThink(gentity_t *ent)
 {
+    if (!ent || !ent->client)
+    {
+        return;
+    }
 
+    playerState_t *ps = &ent->client->ps;
+    bool isSprinting = ps->sprintState.lastSprintStart > ps->sprintState.lastSprintEnd;
+    if (isSprinting && ps->commandTime > ps->sprintState.lastSprintStart)
+    {
+        ps->sprintState.lastSprintStart = ps->commandTime;
+    }
 }
 
 void opencj_onJumpCheck(struct pmove_t *pm)
