@@ -2770,10 +2770,15 @@ void SV_FinalMessage( const char *message, qboolean arg2 ) {
                 // don't send a disconnect to a local client
                 if ( cl->netchan.remoteAddress.type != NA_LOOPBACK ) {
 
+                    // OpenCJ: plain-text messages name the server, not the receiving player.
                     if(arg2)
+                    {
                         SV_SendServerCommandNoLoss( cl, "%c \"%s\"", 0x77, message );
+                    }
                     else
-                        SV_SendServerCommandNoLoss( cl, "%c \"%s^7 %s\" PB", 0x77, cl->name ,message);
+                    {
+                        SV_SendServerCommandNoLoss( cl, "%c \"OpenCJ^7 %s\" PB", 0x77, message );
+                    }
                 }
                 // force a snapshot to be sent
                 cl->nextSnapshotTime = -1;
