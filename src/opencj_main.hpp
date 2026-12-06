@@ -33,6 +33,7 @@ typedef enum
     OPENCJ_CB_FRAGBUTTONPRESSED,
     OPENCJ_CB_MOVEMENTSTATE,
     OPENCJ_CB_FASTFRAMES,
+    OPENCJ_CB_VIDRESTART,
     OPENCJ_CB_COUNT, // Always keep this as last entry
 } opencj_callback_t;
 
@@ -45,6 +46,7 @@ void opencj_onStartJump(struct pmove_t *);
 void opencj_onClientThink(gentity_t *);
 void opencj_onJumpCheck(struct pmove_t *);
 void opencj_onUserInfoChanged(gentity_t *);
+void opencj_onVidRestart(gentity_t *player);
 void opencj_onClientMoveCommand(client_t *, usercmd_t *);
 void opencj_addMethodsAndFunctions(void);
 int opencj_getCallback(opencj_callback_t);

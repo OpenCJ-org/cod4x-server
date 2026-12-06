@@ -732,6 +732,8 @@ void opencj_init(void)
     opencj_callbacks[OPENCJ_CB_ON_PLAYER_ELE]           = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_OnElevate",                 qfalse);
     opencj_callbacks[OPENCJ_CB_FASTFRAMES] = GScr_LoadScriptAndLabel(
         "maps/mp/gametypes/_callbacksetup", "CodeCallback_FastFrames", qfalse);
+    opencj_callbacks[OPENCJ_CB_VIDRESTART] = GScr_LoadScriptAndLabel(
+        "maps/mp/gametypes/_callbacksetup", "CodeCallback_VidRestart", qfalse);
 }
 
 int opencj_getCallback(opencj_callback_t callbackType)
@@ -915,6 +917,23 @@ void opencj_onUserInfoChanged(gentity_t *ent)
 		int threadId = Scr_ExecEntThread(ent, opencj_callbacks[OPENCJ_CB_USERINFO], 0);
 		Scr_FreeThread(threadId);
 	}
+}
+
+// GSC: CodeCallback_VidRestart(), called on the player with no arguments.
+// A client's vid_restart reloads its client game module, which forgets state the
+// scripts sent earlier: the Esc menu name and cheat-protected dvars such as
+// bg_bobMax. The scripts send that state again. The caller checks that the
+// player is in the game.
+void opencj_onVidRestart(gentity_t *player)
+{
+    int callback = opencj_callbacks[OPENCJ_CB_VIDRESTART];
+    if (callback == 0)
+    {
+        return;
+    }
+
+    int threadId = Scr_ExecEntThread(player, callback, 0);
+    Scr_FreeThread(threadId);
 }
 
 // Report complete input changes, including releases that legacy WASD callbacks omit.

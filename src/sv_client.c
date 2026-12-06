@@ -2262,6 +2262,11 @@ SV_ResetPureClient_f
 */
 static void SV_ResetPureClient_f( client_t *cl ) {
 	cl->pureAuthentic = 0;
+	// OpenCJ: the client sends "vdr" after its own vid_restart. Only a player
+	// already in the game has script state that needs to be sent again.
+	if ( sv.state == SS_GAME && cl->state == CS_ACTIVE && cl->gentity != NULL ) {
+		opencj_onVidRestart( cl->gentity );
+	}
 }
 
 
