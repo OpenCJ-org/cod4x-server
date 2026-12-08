@@ -138,7 +138,13 @@ qboolean Scr_FS_FOpenFile( const char *filename, fsMode_t mode, scr_fileHandle_t
 	}
 
 	// search homepath
-	FS_BuildOSPathForThread( fs_homepath->string, "", filename, ospath, 0);
+	// OpenCJ: build with fs_thread set, so a path longer than MAX_OSPATH gives an
+	// empty result and a failed open instead of a fatal error that stops the server.
+	FS_BuildOSPathForThread( fs_homepath->string, "", filename, ospath, 1);
+	if (!ospath[0]) {
+		Com_PrintScriptRuntimeWarning("Scr_FS_FOpenFile: path too long: %s\n", filename);
+		return qfalse;
+	}
 	// remove trailing slash
 	if((ospath[strlen(ospath)-1]) == '/')
 		ospath[strlen(ospath)-1] = '\0';
@@ -170,7 +176,10 @@ qboolean Scr_FS_FOpenFile( const char *filename, fsMode_t mode, scr_fileHandle_t
         // NOTE TTimo on non *nix systems, fs_homepath == fs_basepath, might want to avoid
             if (Q_stricmp(fs_homepath->string,fs_basepath->string)){
                 // search basepath
-                FS_BuildOSPathForThread( fs_basepath->string, "", filename, ospath, 0);
+                FS_BuildOSPathForThread( fs_basepath->string, "", filename, ospath, 1);
+                if (!ospath[0]) {
+                    return qfalse; // OpenCJ: overlong path, as for fs_homepath
+                }
                 // remove trailing slash
                 if((ospath[strlen(ospath)-1]) == '/')
                     ospath[strlen(ospath)-1] = '\0';
@@ -232,12 +241,18 @@ qboolean Scr_FileExists( const char* qpath )
 fileHandle_t Scr_OpenScriptFile( char* qpath, scr_fileHandleType_t ft, fsMode_t mode){
 
     int i;
-    char filename[MAX_QPATH];
+    char filename[MAX_OSPATH];
 
     if ( !FS_Initialized() ) {
         Com_Error( ERR_FATAL, "Filesystem call made without initialization" );
     }
 
+    // OpenCJ: refuse a path that does not fit instead of cutting it. A cut name
+    // opened a different file than FS_TestFile and FS_Remove checked.
+    if (strlen(qpath) >= sizeof(filename)) {
+        Com_PrintScriptRuntimeWarning("Scr_OpenScriptFile: path too long: %s\n", qpath);
+        return 0;
+    }
     Q_strncpyz(filename, qpath, sizeof(filename));
 
 
@@ -254,7 +269,7 @@ fileHandle_t Scr_OpenScriptFile( char* qpath, scr_fileHandleType_t ft, fsMode_t 
                 return 0;
             }
             scr_fsh[i].type = ft;
-            Q_strncpyz(scr_fsh[i].filename, filename, MAX_QPATH);
+            Q_strncpyz(scr_fsh[i].filename, filename, sizeof(scr_fsh[i].filename));
             scr_fopencount++;
             return i+1;
         }

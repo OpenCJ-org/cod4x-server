@@ -689,7 +689,9 @@ typedef enum{
 typedef struct{
     FILE* fh;
     scr_fileHandleType_t type;
-    char filename[MAX_QPATH];
+    // OpenCJ: hold the whole relative path. MAX_QPATH (64) cut longer names, so
+    // different script files could open the same file on disk.
+    char filename[MAX_OSPATH];
     int baseOffset;
     int fileSize;
 }scr_fileHandle_t;
