@@ -11,6 +11,7 @@
 	extern BG_AnimScriptEvent
 	extern Trace_GetEntityHitId
 	extern Jump_ClearState
+	extern OpenCJ_SteepContactWhileJumping
 	extern bg_fallDamageMaxHeight
 	extern bg_fallDamageMinHeight
 	extern BG_AddPredictableEventToPlayerstate
@@ -1012,6 +1013,12 @@ PM_GroundTrace_130:
 	mov dword [edx+0x30], 0x1
 	mov dword [edx+0x34], 0x1
 	mov dword [edx+0x2c], 0x0
+	; OpenCJ: the tutorial bounce assists see this contact before the steep ground ends the jump.
+	mov eax, [ebp-0xa8]
+	mov [esp], eax
+	mov [esp+0x4], edx
+	call OpenCJ_SteepContactWhileJumping
+	mov eax, [ebp-0x9c]
 	mov [esp], eax
 	call Jump_ClearState
 	jmp PM_GroundTrace_150

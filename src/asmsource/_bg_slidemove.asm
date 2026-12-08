@@ -13,6 +13,9 @@
 	extern Jump_IsPlayerAboveMax
 	extern Jump_ClampVelocity
 	extern Jump_GetStepHeight
+	extern OpenCJ_StepSlideMoveStart
+	extern OpenCJ_StepProjectVelocity
+	extern OpenCJ_SteppedJumpKept
 	extern playerMaxs
 	extern BG_CheckProne
 
@@ -640,6 +643,10 @@ PM_StepSlideMove:
 	push esi
 	push ebx
 	sub esp, 0x10c
+	; OpenCJ: tutorial bounce assists: start a waiting bounce, remember the velocity before this move.
+	mov eax, [ebp+0x8]
+	mov [esp], eax
+	call OpenCJ_StepSlideMoveStart
 	mov eax, [ebp+0x8]
 	mov esi, [eax]
 	mov eax, [esi+0xc]
@@ -880,7 +887,10 @@ PM_StepSlideMove_370:
 	lea eax, [ebp-0x74]
 	mov [esp+0x4], eax
 	mov [esp], ecx
-	call PM_ProjectVelocity
+	; OpenCJ: the stock projection, which also notes a bounce face redirect.
+	mov eax, [ebp+0x8]
+	mov [esp+0xc], eax
+	call OpenCJ_StepProjectVelocity
 PM_StepSlideMove_80:
 	movss xmm1, dword [edi]
 	subss xmm1, [ebp-0x28]
@@ -1042,7 +1052,7 @@ PM_StepSlideMove_170:
 	mov [esp], esi
 	call Jump_IsPlayerAboveMax
 	test al, al
-	jz PM_StepSlideMove_280
+	jz PM_StepSlideMove_opencj_stepped_jump_kept
 PM_StepSlideMove_160:
 	mov eax, [ebp-0x34]
 	mov [edi], eax
@@ -1069,6 +1079,17 @@ PM_StepSlideMove_280:
 	mov [esp+0x4], eax
 	mov [esp], esi
 	call Jump_ClampVelocity
+	jmp PM_StepSlideMove_300
+; OpenCJ: the stepped path of a jump is kept. Same clamp as PM_StepSlideMove_280,
+; then the tutorial bounce assists learn whether it was a bounce.
+PM_StepSlideMove_opencj_stepped_jump_kept:
+	lea eax, [ebp-0x34]
+	mov [esp+0x4], eax
+	mov [esp], esi
+	call Jump_ClampVelocity
+	mov eax, [ebp+0x8]
+	mov [esp], eax
+	call OpenCJ_SteppedJumpKept
 	jmp PM_StepSlideMove_300
 PM_StepSlideMove_230:
 	mov ecx, [esi+0x18]
