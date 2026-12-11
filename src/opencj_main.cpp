@@ -850,6 +850,7 @@ static void opencj_onConnect(scr_entref_t id)
 
     int clientNum = gent->client->ps.clientNum;
     opencj_clearPlayerFPS(clientNum);
+    opencj_resetFPSStability(clientNum);
     opencj_initMovement(clientNum);
     opencj_historyInputValid[clientNum] = false;
 
@@ -912,6 +913,14 @@ void opencj_onStartJump(struct pmove_t *pm)
 
 void opencj_onUserInfoChanged(gentity_t *ent)
 {
+    int clientNum = ent - g_entities;
+    if(clientNum >= 0 && clientNum < MAX_CLIENTS)
+    {
+        // The FPS cap decides which frames count as on time for the scoreboard.
+        const char *maxFPSText = Info_ValueForKey(svs.clients[clientNum].userinfo, "com_maxfps");
+        opencj_setFPSStabilityCap(clientNum, maxFPSText);
+    }
+
     if(opencj_callbacks[OPENCJ_CB_USERINFO])
 	{
 		int threadId = Scr_ExecEntThread(ent, opencj_callbacks[OPENCJ_CB_USERINFO], 0);
@@ -1014,6 +1023,9 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
 			Scr_FreeThread(ret);
 		}
 	}
+
+    // Measured for spectators too: the scoreboard shows every player's stability.
+    opencj_observeFPSStability(clientNum, ucmd->serverTime);
 
     if (gclient->sess.sessionState == SESS_STATE_PLAYING)
     {
