@@ -165,6 +165,7 @@ void __cdecl Jump_Start(pmove_t *pm, pml_t *pml, float height)
     ps->aimSpreadScale = 255.0;
   }
 
+  opencj_jumpStatsTakeoff(pm); // OpenCJ
   opencj_onStartJump(pm); // OpenCJ
 }
 
@@ -212,12 +213,14 @@ __cdecl __optimize3 void Jump_ClampVelocity(playerState_t* ps, vec3_t vec){
 		if(comp >= (float)0.1){
 
 			newZVelocity = sqrtf( (comp + comp) * (float)ps->gravity);
+			opencj_jumpStatsCapUpSpeed(ps->clientNum, newZVelocity, ps->velocity[2]); // OpenCJ
 
 			if(ps->velocity[2] > newZVelocity ){
 				ps->velocity[2] = newZVelocity;
 			}
 
 		}else{
+			opencj_jumpStatsCapUpSpeed(ps->clientNum, 0, ps->velocity[2]); // OpenCJ
 			ps->velocity[2] = 0;
 			return;
 		}

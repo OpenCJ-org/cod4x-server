@@ -1032,9 +1032,11 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
         opencj_observeMovement(&gclient->ps, ucmd);
         reportMovementInput(client, ucmd);
         reportFastFrames(client);
+        opencj_jumpStatsAfterCommand(clientNum, &gclient->ps, ucmd);
     }
     else
     {
+        opencj_jumpStatsResetClient(clientNum);
         // Not playing (spectating, dead or intermission): restart measuring on return.
         opencj_forgetFrameTime(clientNum);
     }

@@ -323,6 +323,10 @@ $(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_fps.o $(OBJ_DIR)/gsc_custom_player.o:
 	$(OPENCJ_EXT_DIR)/opencj_fps.hpp $(OPENCJ_EXT_DIR)/opencj_fps_evidence.hpp \
 	$(OPENCJ_EXT_DIR)/opencj_fps_stability.hpp
 
+$(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_movement.o $(OBJ_DIR)/opencj_bounce.o \
+	$(OBJ_DIR)/opencj_jumpstats.o: $(OPENCJ_EXT_DIR)/opencj_jumpstats.hpp \
+	$(OPENCJ_EXT_DIR)/opencj_jumpstats_logic.hpp $(OPENCJ_EXT_DIR)/opencj_autostrafe.hpp
+
 $(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_movement.o: \
 	$(OPENCJ_EXT_DIR)/opencj_movement.hpp \
 	$(OPENCJ_EXT_DIR)/opencj_strafe_logic.hpp \

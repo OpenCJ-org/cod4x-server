@@ -48,6 +48,11 @@ void opencj_onJumpCheck(struct pmove_t *);
 void opencj_onUserInfoChanged(gentity_t *);
 void opencj_onVidRestart(gentity_t *player);
 void opencj_onClientMoveCommand(client_t *, usercmd_t *);
+// Jump stats (server-ext/opencj_jumpstats.cpp): Jump_Start reports the takeoff,
+// and Jump_ClampVelocity reports the
+// upward speed cap for the current height and the upward speed before it.
+void opencj_jumpStatsCapUpSpeed(int clientNum, float capUpSpeed, float uncappedUpSpeed);
+void opencj_jumpStatsTakeoff(struct pmove_t *movementContext);
 void opencj_addMethodsAndFunctions(void);
 int opencj_getCallback(opencj_callback_t);
 void opencj_clearPlayerMovementCheckVars(int);
