@@ -973,14 +973,56 @@ static void reportMovementInput(client_t *client, const usercmd_t *movementComma
     }
 }
 
-// Report frames that ran faster than the run's FPS category allows, even briefly.
-// Runs after the engine simulated this command, so the command time is the frame
-// time the physics used, after limiting commands that claim to be from the future.
-static void reportFastFrames(client_t *client)
+// The slick surface flag (game/surfaceflags.h): walkable ground without friction.
+static const int SLICK_SURFACE_FLAG = 2;
+// PM_GroundTrace finds ground 0.25 units below the player; look a little further so
+// the same ground is found from the position after the command.
+static const float SLICK_GROUND_TRACE_DEPTH = 1.0f;
+// Friction stops a player below 1 u/s, so a slower player on the ground stands still.
+static const float MIN_MOVING_SPEED = 1.0f;
+
+// Whether the ground under this player has the slick surface flag. One short trace.
+static bool isOnSlickGround(gentity_t *player)
+{
+    const playerState_t *playerState = &player->client->ps;
+    vec3_t below = {playerState->origin[0], playerState->origin[1],
+                    playerState->origin[2] - SLICK_GROUND_TRACE_DEPTH};
+    trace_t ground;
+    G_TraceCapsule(&ground, playerState->origin, player->r.mins, player->r.maxs, below,
+                   playerState->clientNum, PLAYER_MOVEMENT_CONTENTS);
+    return ground.fraction < 1.0f && (ground.sflags & SLICK_SURFACE_FLAG) != 0;
+}
+
+// How the player moved in their latest command, for the FPS rules in
+// server-ext/opencj_fps_evidence.hpp. Slick ground is left false: it costs a trace.
+static FrameMovement describeFrameMovement(const gentity_t *player,
+                                           const usercmd_t *movementCommand)
+{
+    const playerState_t *playerState = &player->client->ps;
+    bool movementKeysHeld = movementCommand->forwardmove != 0 || movementCommand->rightmove != 0;
+    float horizontalSpeed = hypotf(playerState->velocity[0], playerState->velocity[1]);
+    FrameMovement movement;
+    movement.onGround = playerState->groundEntityNum != ENTITYNUM_NONE;
+    movement.onSlickGround = false;
+    movement.moving = movementKeysHeld || horizontalSpeed >= MIN_MOVING_SPEED;
+    return movement;
+}
+
+// Report frames that ran faster or slower than the run's FPS category allows, even
+// briefly, where the frame time could change movement. Runs after the engine
+// simulated this command, so the command time is the frame time the physics used,
+// after limiting commands that claim to be from the future.
+static void reportFastFrames(client_t *client, const usercmd_t *movementCommand)
 {
     int clientNum = client - svs.clients;
+    int commandTimeMs = client->gentity->client->ps.commandTime;
+    FrameMovement movement = describeFrameMovement(client->gentity, movementCommand);
+    if (opencj_frameNeedsGroundSurface(clientNum, commandTimeMs, &movement))
+    {
+        movement.onSlickGround = isOnSlickGround(client->gentity);
+    }
     FastFrameReport report;
-    if (!opencj_observeFrameTime(clientNum, client->gentity->client->ps.commandTime, &report))
+    if (!opencj_observeFrameTime(clientNum, commandTimeMs, &movement, sv_fps->integer, &report))
     {
         return;
     }
@@ -1026,7 +1068,7 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
     {
         opencj_observeMovement(&gclient->ps, ucmd);
         reportMovementInput(client, ucmd);
-        reportFastFrames(client);
+        reportFastFrames(client, ucmd);
         opencj_jumpStatsAfterCommand(clientNum, &gclient->ps, ucmd);
     }
     else
