@@ -74,9 +74,6 @@ static bool opencj_historyInputValid[MAX_CLIENTS];
 
 // Ground monitoring
 bool opencj_clientOnGround[MAX_CLIENTS];
-// Bounce monitoring
-bool opencj_clientCanBounce[MAX_CLIENTS];
-float opencj_clientBouncePrevVelocity[MAX_CLIENTS];
 // Height monitoring
 static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
 // RPG push: firing a rocket launcher pushes the shooter against the aim direction
@@ -857,8 +854,6 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_previousButtons[id.entnum] = 0;
     memset(&opencj_playerMovement[id.entnum], 0, sizeof(opencj_playerMovement[id.entnum]));
     opencj_clientOnGround[id.entnum] = false;
-    opencj_clientCanBounce[id.entnum] = false;
-    opencj_clientBouncePrevVelocity[id.entnum] = 0.0f;
     // A new player in this slot must not keep the previous player's push.
     opencj_rpgPushSpeed[id.entnum] = RPG_PUSH_SPEED_STOCK;
 }
@@ -1149,38 +1144,18 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
         }
 
 
-        // 4. Report bounce occurring (https://xoxor4d.github.io/research/cod4-doublebounce/)
-        bool canBounce = ((gclient->ps.pm_flags & 0x4000) != 0);
-        if (canBounce != opencj_clientCanBounce[clientNum])
+        // 4. Report a real bounce: one that rises along the bounce face. A weak hop
+        // ("mini bounce"), a slide or a fall onto the face is not a bounce. The
+        // bounce hooks sort the contact during this command (server-ext/opencj_bounce.cpp).
+        bool bounced = opencj_bounceTakeRealBounce(clientNum);
+        if (bounced && opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED])
         {
-            // If the player can no longer bounce, it means they just bounced!
-            if (!canBounce)
-            {
-                // If the Z velocity went up, it means they bounced. Unless new velocity is 0, then they loaded or whatever
-                if ((gclient->ps.velocity[2] > opencj_clientBouncePrevVelocity[clientNum]) && (fabs(gclient->ps.velocity[2] - 0.0f) >= FLT_EPSILON))
-                {
-                    if (opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED])
-                    {
-                        Scr_AddInt(gclient->sess.cmd.serverTime);
-                        short ret = Scr_ExecEntThread(client->gentity, opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED], 1);
-                        Scr_FreeThread(ret);
-                    }
-                }
-                else
-                {
-                    // Z velocity didn't go up, so they just slid off something, or spawn/setorigin/setvelocity whatever.
-                }
-            }
-            else
-            {
-                // Player can bounce again after not being able to bounce anymore
-            }
-            opencj_clientCanBounce[clientNum] = canBounce;
+            Scr_AddInt(gclient->sess.cmd.serverTime);
+            short ret = Scr_ExecEntThread(client->gentity, opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED], 1);
+            Scr_FreeThread(ret);
         }
 
-        // Always update the previous velocity
-        opencj_clientBouncePrevVelocity[clientNum] = gclient->ps.velocity[2];
-        // And the maximum height they reached
+        // The maximum height they reached
         opencj_clientMaxHeight[clientNum] = std::fmax(gclient->ps.origin[2], opencj_clientMaxHeight[clientNum]);
     }
 }
