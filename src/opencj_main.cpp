@@ -80,6 +80,13 @@ static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
 // RPG aim (tutorial assist): the rocket and its push leave along the assist's
 // aim instead of the player's view (Ext_AimRPGShot). Off when a player connects.
 static bool opencj_rpgAimEnabled[MAX_CLIENTS];
+// Auto RPG "full" (tutorial assist): the server fires the RPG in the command of a
+// real bounce (opencj_autoFireRPG). Off when a player connects.
+static bool opencj_autoRPGEnabled[MAX_CLIENTS];
+// playerState_t.weaponstate of a weapon that may fire (stock weaponstate_t
+// WEAPON_READY), and of one firing (WEAPON_FIRING, as PM_Weapon sets it).
+static const int WEAPON_STATE_READY = 0;
+static const int WEAPON_STATE_FIRING = 5;
 // Pitch of the aim: down as far as the game lets a player look (player_view_pitch_down).
 static const float RPG_AIM_DOWN_PITCH = 85.0f;
 // Facing more than 90 degrees away from the horizontal velocity at least this
@@ -368,6 +375,31 @@ static void PlayerCmd_SetRPGAim(scr_entref_t arg)
     }
     opencj_rpgAimEnabled[arg.entnum] = Scr_GetInt(0) != 0;
     Scr_AddBool(qtrue);
+}
+
+// GSC: self setAutoRPG(<enabled>). Turns the automatic RPG shot on a real bounce
+// on or off for this player (tutorial Auto RPG "full"). Returns true. Off when a
+// player connects to the slot.
+static void PlayerCmd_SetAutoRPG(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    opencj_autoRPGEnabled[arg.entnum] = Scr_GetInt(0) != 0;
+    Scr_AddBool(qtrue);
+}
+
+// GSC: self isAutoRPG(). Whether the automatic RPG shot on a bounce is on.
+static void PlayerCmd_IsAutoRPG(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    Scr_AddBool(opencj_autoRPGEnabled[arg.entnum]);
 }
 
 // GSC: self isRPGAim(). Whether the RPG aim assist is on for this player.
@@ -742,6 +774,7 @@ void opencj_init(void)
         opencj_initMovement(clientNum);
         gsc_saveposition_initclient(clientNum);
         opencj_rpgAimEnabled[clientNum] = false;
+        opencj_autoRPGEnabled[clientNum] = false;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -855,6 +888,8 @@ void opencj_addMethodsAndFunctions(void)
     Scr_AddMethod("setrpgaim",              PlayerCmd_SetRPGAim,                qfalse);
     Scr_AddMethod("getrpgaimpitch",         PlayerCmd_GetRPGAimPitch,           qfalse);
     Scr_AddMethod("isrpgaim",               PlayerCmd_IsRPGAim,                 qfalse);
+    Scr_AddMethod("setautorpg",             PlayerCmd_SetAutoRPG,               qfalse);
+    Scr_AddMethod("isautorpg",              PlayerCmd_IsAutoRPG,                qfalse);
     Scr_AddMethod("enablewasdcallback",     PlayerCmd_EnableWASDCallback,       qfalse);
     Scr_AddMethod("disablewasdcallback",    PlayerCmd_DisableWASDCallback,      qfalse);
     Scr_AddMethod("player_onconnect",       opencj_onConnect,                   qfalse);
@@ -895,6 +930,7 @@ static void opencj_onConnect(scr_entref_t id)
     memset(&opencj_playerMovement[id.entnum], 0, sizeof(opencj_playerMovement[id.entnum]));
     opencj_clientOnGround[id.entnum] = false;
     opencj_rpgAimEnabled[id.entnum] = false;
+    opencj_autoRPGEnabled[id.entnum] = false;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1076,6 +1112,48 @@ static void reportFastFrames(client_t *client, const usercmd_t *movementCommand)
     }
 }
 
+// The engine's FireWeapon (asmsource/_g_weapon.asm): fires the entity's current weapon.
+extern "C" void FireWeapon(gentity_t *ent, int gameTime);
+
+// Fires the rocket launcher in the player's hands for the tutorial's Auto RPG
+// "full", right after the command that bounced: the push then comes after that
+// command's movement, as with a shot in the bounce command, so the bounce's
+// height cap does not cut it. Only a launcher that could fire now does: ready,
+// with a rocket in its clip. The shot is FireWeapon's, as for a click (aim
+// assist, push, the RPG callback and its run rules), and takes the rocket and
+// the fire time as PM_Weapon does; the client learns of it from the snapshot.
+static void opencj_autoFireRPG(gentity_t *player)
+{
+    if (!player || !player->client)
+    {
+        return;
+    }
+    playerState_t *playerState = &player->client->ps;
+    int weapon = playerState->weapon;
+    if (weapon <= 0)
+    {
+        return;
+    }
+    WeaponDef *weaponDef = BG_GetWeaponDef(weapon);
+    bool isLauncher = weaponDef && weaponDef->weapClass == WEAPCLASS_ROCKETLAUNCHER;
+    bool isReady = playerState->weaponstate == WEAPON_STATE_READY &&
+                   playerState->weaponTime <= 0;
+    if (!isLauncher || !isReady)
+    {
+        return;
+    }
+    int clipIndex = weaponDef->iClipIndex;
+    bool hasRocket = clipIndex >= 0 && clipIndex < 128 && playerState->ammoclip[clipIndex] > 0;
+    if (!hasRocket)
+    {
+        return;
+    }
+    playerState->ammoclip[clipIndex]--;
+    playerState->weaponstate = WEAPON_STATE_FIRING;
+    playerState->weaponTime = weaponDef->iFireTime;
+    FireWeapon(player, playerState->commandTime);
+}
+
 void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
 {
     if (!client || !ucmd || !client->gentity || !client->gentity->client)
@@ -1229,6 +1307,10 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
         // ("mini bounce"), a slide or a fall onto the face is not a bounce. The
         // bounce hooks sort the contact during this command (server-ext/opencj_bounce.cpp).
         bool bounced = opencj_bounceTakeRealBounce(clientNum);
+        if (bounced && opencj_autoRPGEnabled[clientNum])
+        {
+            opencj_autoFireRPG(client->gentity);
+        }
         if (bounced && opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED])
         {
             Scr_AddInt(gclient->sess.cmd.serverTime);
