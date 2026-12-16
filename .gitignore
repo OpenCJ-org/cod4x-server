@@ -2,6 +2,7 @@
 #C file types to ignore
 
 *.o
+obj/*.d
 
 *.dll
 

@@ -49,6 +49,10 @@ COMMON_FLAGS=-m32 -msse2 -mfpmath=sse -Wall -fno-omit-frame-pointer -fmax-errors
 CFLAGS=$(COMMON_FLAGS) -std=gnu11
 # OpenCJ demo playback uses C++17 facilities, including std::clamp.
 CXXFLAGS=$(COMMON_FLAGS) -std=gnu++17
+# Write obj/<name>.d beside each object, listing the headers it includes, so
+# that changing a header rebuilds exactly the objects that use it. -MP adds an
+# empty rule for each header, so removing a header does not break the build.
+DEPFLAGS=-MMD -MP
 
 ifeq ($(DEBUG), true)
 DCFLAGS=-fno-pie -O0 -g
@@ -100,7 +104,7 @@ RESOURCE_FILE=src/win32/win_cod4.res
 DEF_FILE=$(BIN_DIR)/$(TARGETNAME).def
 INTERFACE_LIB=$(PLUGINS_DIR)/libcom_plugin.a
 ADDITIONAL_OBJ=$(INTERFACE_LIB)
-CLEAN=-del $(subst /,\\,$(OBJ_DIR)/*.o $(DEF_FILE) $(INTERFACE_LIB))
+CLEAN=-del $(subst /,\\,$(OBJ_DIR)/*.o $(OBJ_DIR)/*.d $(DEF_FILE) $(INTERFACE_LIB))
 else
 #################
 # LINUX variables.
@@ -120,7 +124,7 @@ endif
 
 RESOURCE_FILE=
 ADDITIONAL_OBJ=
-CLEAN=-rm $(OBJ_DIR)/*.o $(DEF_FILE) $(INTERFACE_LIB)
+CLEAN=-rm $(OBJ_DIR)/*.o $(OBJ_DIR)/*.d $(DEF_FILE) $(INTERFACE_LIB)
 
 endif
 
@@ -222,21 +226,21 @@ FORCE:
 # -march=nocona
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
 	@echo   $(CC)  $@
-	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 #####################################
 # A rule to build common c++ server code.
 # -march=nocona
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp
 	@echo   $(CPP)  $@
-	@$(CPP) -c $(CXXFLAGS) $(DCFLAGS) $(C_DEFINES) -I$(OPENCJ_EXT_DIR) -o $@ $<
+	@$(CPP) -c $(CXXFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -I$(OPENCJ_EXT_DIR) -o $@ $<
 
 #####################################
 # A rule to build OpenCJ code
 #
 $(OBJ_DIR)/%.o: $(OPENCJ_EXT_DIR)/%.cpp
 	@echo   $(CPP)  $@
-	@$(CPP) -c $(CXXFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CPP) -c $(CXXFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 ################################
 # A rule to build assemler code.
@@ -248,25 +252,25 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/asmsource/%.asm
 # A rule to build zlib source code.
 $(OBJ_DIR)/%.o: $(ZLIB_DIR)/%.c
 	@echo   $(CC)  $@
-	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 ######################################
 # A rule to build xassets source code.
 $(OBJ_DIR)/%.o: $(ASSETS_DIR)/%.c
 	@echo   $(CC)  $@
-	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 ########################################
 # A rule to build Windows specific code.
 $(OBJ_DIR)/%.o: $(WIN_DIR)/%.c
 	@echo   $(CC)  $@
-	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 ########################################
 # A rule to build Linux specific code.
 $(OBJ_DIR)/%.o: $(LINUX_DIR)/%.c
 	@echo   $(CC)  $@
-	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(C_DEFINES) -o $@ $<
+	@$(CC) -c $(CFLAGS) $(DCFLAGS) $(DEPFLAGS) $(C_DEFINES) -o $@ $<
 
 ########################################################
 # A rule for Windows to create server interface library.
@@ -315,19 +319,7 @@ plugins:
 
 .PHONY: plugins
 
-# OpenCJ native registration and worker-pool interface dependencies.
-$(OBJ_DIR)/opencj_main.o: $(OPENCJ_EXT_DIR)/functions.hpp $(OPENCJ_EXT_DIR)/gsc_custom_mysql.hpp
-$(OBJ_DIR)/gsc_custom_mysql.o $(OBJ_DIR)/mysql_async_pool.o: $(OPENCJ_EXT_DIR)/mysql_async_pool.hpp
-
-$(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_fps.o $(OBJ_DIR)/gsc_custom_player.o: \
-	$(OPENCJ_EXT_DIR)/opencj_fps.hpp $(OPENCJ_EXT_DIR)/opencj_fps_evidence.hpp \
-	$(OPENCJ_EXT_DIR)/opencj_fps_stability.hpp
-
-$(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_movement.o $(OBJ_DIR)/opencj_bounce.o \
-	$(OBJ_DIR)/opencj_jumpstats.o: $(OPENCJ_EXT_DIR)/opencj_jumpstats.hpp \
-	$(OPENCJ_EXT_DIR)/opencj_jumpstats_logic.hpp $(OPENCJ_EXT_DIR)/opencj_autostrafe.hpp
-
-$(OBJ_DIR)/opencj_main.o $(OBJ_DIR)/opencj_movement.o: \
-	$(OPENCJ_EXT_DIR)/opencj_movement.hpp \
-	$(OPENCJ_EXT_DIR)/opencj_strafe_logic.hpp \
-	$(OPENCJ_EXT_DIR)/methods.hpp $(OPENCJ_EXT_DIR)/functions.hpp
+# Header dependencies written by the compile rules (see DEPFLAGS). Objects
+# compiled before these rules have no .d file until they are rebuilt once.
+-include $(patsubst %.o,%.d,$(OS_OBJ) $(C_OBJ) $(CPP_OBJ) $(ZLIB_OBJ) \
+	$(ASSETS_OBJ) $(OPENCJ_OBJ))
