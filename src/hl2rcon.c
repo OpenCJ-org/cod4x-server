@@ -58,6 +58,22 @@ sourceRcon_t sourceRcon;
 #define HL2RCON_SOURCEOUTPUTBUF_LENGTH 4096
 
 
+// OpenCJ: the power an rcon user needs to read the server's logs, chat and
+// events or to talk to players. The console log already needed more than 98;
+// the other streams and chat now need the same, so a low-power CoD4x admin
+// account can only run the commands its power allows.
+#define RCON_PRIVILEGED_MIN_POWER 99
+
+// OpenCJ: a login with the rcon password (steamid 0) has full power.
+static int HL2Rcon_PowerOf(uint64_t steamid)
+{
+	if(steamid == 0)
+	{
+		return 100;
+	}
+	return Auth_GetClPowerBySteamID(steamid);
+}
+
 void HL2Rcon_SourceRconStreaming_enable( int type, uint64_t steamid ){
 
 	rconUser_t* user;
@@ -74,22 +90,15 @@ void HL2Rcon_SourceRconStreaming_enable( int type, uint64_t steamid ){
 
 	user = &sourceRcon.activeRconUsers[sourceRcon.redirectUser -1];
 
+	power = HL2Rcon_PowerOf(steamid);
 
-	if(steamid != 0)
+	// OpenCJ: every stream needs the power the console log always needed.
+	if(power < RCON_PRIVILEGED_MIN_POWER && type != 0)
 	{
-		power = Auth_GetClPowerBySteamID(steamid);
-	}else{
-		power = 100;
+		Com_Printf(CON_CHANNEL_DONT_FILTER,"Insufficient permissions to open log, chat or event streams!\n");
+		type = 0;
 	}
-
-	if(power > 98 || !(type & 1))
-	{
-		user->streamlog = type & 1;
-
-	}else if(type & 1){
-		Com_Printf(CON_CHANNEL_DONT_FILTER,"Insufficient permissions to open console logfile!\n");
-
-	}
+	user->streamlog = type & 1;
 	user->streamgamelog = type & 2;
 	user->streamchat = type & 4;
 	user->streamevents = type & 8;
@@ -444,6 +453,13 @@ void HL2Rcon_SayToPlayers(int clientnum, int team, const char* chatline)
 
 	user = &sourceRcon.activeRconUsers[sourceRcon.redirectUser -1];
 
+	// OpenCJ: talking to players needs the same power as reading chat.
+	if(HL2Rcon_PowerOf(user->steamid) < RCON_PRIVILEGED_MIN_POWER)
+	{
+		Com_Printf(CON_CHANNEL_DONT_FILTER,"Insufficient permissions to talk to players!\n");
+		return;
+	}
+
 	if(clientnum != -1)
 	{
 		Com_sprintf(line, sizeof(line), "^5%s^7(Rcon): %s\n", user->rconUsername, chatline);
@@ -491,7 +507,15 @@ void HL2Rcon_ExecuteConsoleCommand(const char* command, uint64_t steamid)
 		while ( command[i] != ' ' && command[i] != '\0' && command[i] != '\n' && i < 32 ){
 			i++;
 		}
-		if(i > 29 || i < 3) return;
+		// OpenCJ: close the redirect and restore the invoker before
+		// returning, as the end of this function does.
+		if(i > 29 || i < 3)
+		{
+			Com_Printf(CON_CHANNEL_DONT_FILTER,"Invalid command name\n");
+			Com_EndRedirect();
+			Cmd_SetCurrentInvokerInfo(oldpower, oldinvokerclnum, oldinvokersteamid, oldinvokername);
+			return;
+		}
 
 		Q_strncpyz(cmd,command,i+1);
 
