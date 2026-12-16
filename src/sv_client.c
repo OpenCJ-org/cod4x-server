@@ -542,6 +542,12 @@ __optimize3 __regparm1 void SV_DirectConnect( netadr_t *from ) {
 	}else{
 		Q_strncpyz(newcl->name, nick, sizeof(newcl->name));
 		SV_UserinfoChanged(newcl);
+		// OpenCJ: SV_UserinfoChanged drops a client whose userinfo is too
+		// long; do not answer it as if it had connected.
+		if ( newcl->state < CS_CONNECTED )
+		{
+			return;
+		}
 	}
 
 	if(!newcl->updateconnOK && newcl->needupdate)
@@ -565,6 +571,12 @@ __optimize3 __regparm1 void SV_DirectConnect( netadr_t *from ) {
 #else
 	Q_strncpyz(newcl->name, nick, sizeof(newcl->name));
 	SV_UserinfoChanged(newcl);
+	// OpenCJ: SV_UserinfoChanged drops a client whose userinfo is too
+	// long; do not answer it as if it had connected.
+	if ( newcl->state < CS_CONNECTED )
+	{
+		return;
+	}
 
 #endif
 
@@ -653,6 +665,7 @@ void SV_ReceiveStats_f(client_t* cl, msg_t* msg)
 	if(size != sizeof(cl->stats))
 	{
 		SV_DropClient(cl, "Received stats data of invalid length");
+		return; // OpenCJ: do not read stats into the dropped player's slot.
 	}
 	if(cl->receivedstats == 1)
 	{
@@ -763,9 +776,13 @@ void SV_UserinfoChanged( client_t *cl ) {
 		len = strlen( ip ) + 4 + strlen( cl->userinfo );
 
 	if( len >= MAX_INFO_STRING )
+	{
+		// OpenCJ: the drop already ran the game's disconnect and freed the
+		// player's script ID; nothing below may run for the freed player.
 		SV_DropClient( cl, "userinfo string length exceeded" );
-	else
-		Info_SetValueForKey( cl->userinfo, "ip", ip );
+		return;
+	}
+	Info_SetValueForKey( cl->userinfo, "ip", ip );
 
 	cl->wwwDownload = qfalse;
 	if(Info_ValueForKey(cl->userinfo, "cl_wwwDownload"))
@@ -2050,6 +2067,11 @@ static void SV_UpdateUserinfo_f( client_t *cl ) {
 	Q_strncpyz( cl->userinfo, SV_Cmd_Argv( 1 ), sizeof( cl->userinfo ) );
 
 	SV_UserinfoChanged( cl );
+	// OpenCJ: SV_UserinfoChanged drops a client whose userinfo is too long.
+	if ( cl->state < CS_CONNECTED )
+	{
+		return;
+	}
 
 	// call prog code to allow overrides
 	ClientUserinfoChanged( cl - svs.clients );
