@@ -66,7 +66,10 @@ LINUX_LFLAGS=-m32 -g -static-libgcc -rdynamic -Wl,-rpath=./ -fcommon -no-pie
 LINUX_LLIBS=tomcrypt mbedtls mbedcrypto mbedx509 dl pthread m stdc++
 OPENCJ_LLIBS=mysqlclient z
 BSD_LLIBS=tomcrypt mbedtls mbedcrypto mbedx509 pthread m execinfo stdc++
-COD4X_DEFINES=COD4X18UPDATE BUILD_NUMBER=$(BUILD_NUMBER) BUILD_BRANCH=$(BUILD_BRANCH) BUILD_REVISION=$(BUILD_REVISION)
+# OpenCJ: built without COD4X18UPDATE. That define relays stock CoD4 1.7
+# players to CoD4x's update server; OpenCJ refuses them at connect instead
+# (OpenCJ_RejectStockClient) and points them to the installer it checked.
+COD4X_DEFINES=BUILD_NUMBER=$(BUILD_NUMBER) BUILD_BRANCH=$(BUILD_BRANCH) BUILD_REVISION=$(BUILD_REVISION)
 OPENCJ_DEFINES=COD4
 
 ########################
