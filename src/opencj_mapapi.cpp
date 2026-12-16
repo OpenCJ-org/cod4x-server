@@ -98,6 +98,8 @@ struct CodeRange
 {
     unsigned int startOffset;
     opencjScriptClass_t scriptClass;
+    // CoD4's own code from a stock fastfile: its refused uses are not logged.
+    bool fromStock;
 };
 
 // Packs the current script's kind and origin for EnterScript/LeaveScript.
@@ -247,11 +249,13 @@ void MarkCodeStart(opencjScriptClass_t scriptClass)
     if (!codeRanges.empty() && codeRanges.back().startOffset == offset)
     {
         codeRanges.back().scriptClass = scriptClass;
+        codeRanges.back().fromStock = currentScriptFromStock;
         return;
     }
     CodeRange range;
     range.startOffset = offset;
     range.scriptClass = scriptClass;
+    range.fromStock = currentScriptFromStock;
     codeRanges.push_back(range);
 }
 
@@ -260,21 +264,43 @@ bool StartsBefore(unsigned int offset, const CodeRange &range)
     return offset < range.startOffset;
 }
 
-opencjScriptClass_t ClassOfCode(const char *codePos)
+// The compiled stretch a code position lies in, or NULL (then it is OpenCJ's).
+const CodeRange *RangeOfCode(const char *codePos)
 {
     if (codePos == NULL || gScrVarPub.programBuffer == NULL || codePos < gScrVarPub.programBuffer)
     {
-        return OPENCJ_SCRIPT_CORE;
+        return NULL;
     }
     unsigned int offset = (unsigned int)(codePos - gScrVarPub.programBuffer);
     std::vector<CodeRange>::const_iterator after =
         std::upper_bound(codeRanges.begin(), codeRanges.end(), offset, StartsBefore);
     if (after == codeRanges.begin())
     {
-        return OPENCJ_SCRIPT_CORE;
+        return NULL;
     }
     --after;
-    return after->scriptClass;
+    return &*after;
+}
+
+opencjScriptClass_t ClassOfCode(const char *codePos)
+{
+    const CodeRange *range = RangeOfCode(codePos);
+    if (range == NULL)
+    {
+        return OPENCJ_SCRIPT_CORE;
+    }
+    return range->scriptClass;
+}
+
+// Whether the running script is CoD4's own stock code (from a stock fastfile).
+bool CallerIsStockCode()
+{
+    if (gScrVmPub.function_frame == NULL)
+    {
+        return false;
+    }
+    const CodeRange *range = RangeOfCode(gScrVmPub.function_frame->fs.pos);
+    return range != NULL && range->fromStock;
 }
 
 // Refusal stubs. The VM clears a built-in's parameters itself, so a stub only
@@ -536,8 +562,13 @@ bool IsMapWeapon(const char *weaponName)
 }
 
 // Logs a refused value once per map load (a dvar, a weapon, a moved player's state).
+// CoD4's stock scripts are left out, as at compile time: they do the same on every map.
 void LogRefusedUse(const char *kind, const char *name, const char *reason)
 {
+    if (CallerIsStockCode())
+    {
+        return;
+    }
     std::string key = std::string("use|") + kind + "|" + name;
     if (!loggedRefusals.insert(key).second)
     {
