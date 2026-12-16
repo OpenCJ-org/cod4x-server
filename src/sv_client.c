@@ -993,6 +993,46 @@ qboolean SV_IsUsercmdTimeAcceptable( client_t *cl, int commandServerTime ) {
 
 /*
 ==================
+SV_SetUsercmdDefaultButtons
+
+OpenCJ: the first command in each packet is sent as a change from a default
+command whose button bits (sprint, crouch, prone, lean, aim down sights) come
+from a player state. The client builds that default from the last snapshot it
+received, which is the snapshot of the message it acknowledges in this packet,
+but the stock server used its current state. When the two differed, a button
+the client sent as "unchanged" was read wrongly: after a sprint stopped on the
+server, a held sprint button was read as released, and the next packet read it
+as a new press that started the sprint again. This takes the default's button
+bits from the acknowledged snapshot. The weapon, offhand and view angles keep
+the stock default from the current state: scripts change the weapon on the
+server (setSpawnWeapon), and the stock decoding fills an unchanged weapon with
+that new weapon until the client has the snapshot.
+The client sends a delta packet only while its last snapshot is the one from
+the message it acknowledges; otherwise (no valid snapshot, a message without
+one, a new gamestate) its default came from an older snapshot the server
+cannot name, so the stock buttons are kept. They are kept too when that
+snapshot is no longer stored.
+==================
+*/
+void SV_SetUsercmdDefaultButtons( client_t *cl, qboolean delta, usercmd_t *defaultCommand ) {
+	int acknowledgedAge;
+	qboolean snapshotIsKept;
+	usercmd_t acknowledgedDefault;
+
+	if ( cl->state != CS_ACTIVE || !delta ) {
+		return;
+	}
+	acknowledgedAge = cl->netchan.outgoingSequence - cl->messageAcknowledge;
+	snapshotIsKept = acknowledgedAge > 0 && acknowledgedAge < PACKET_BACKUP;
+	if ( !snapshotIsKept ) {
+		return;
+	}
+	MSG_SetDefaultUserCmd( &cl->frames[ cl->messageAcknowledge & PACKET_MASK ].ps, &acknowledgedDefault );
+	defaultCommand->buttons = acknowledgedDefault.buttons;
+}
+
+/*
+==================
 SV_UserMove
 
 The message usually contains all the movement commands
@@ -1062,6 +1102,7 @@ __optimize3 __regparm3 void SV_UserMove( client_t *cl, msg_t *msg, qboolean delt
 	oldcmd = &nullcmd;
 
 	MSG_SetDefaultUserCmd(ps, oldcmd);
+	SV_SetUsercmdDefaultButtons( cl, delta, oldcmd );
 
 
 	for ( i = 0 ; i < cmdCount ; i++ ) {
