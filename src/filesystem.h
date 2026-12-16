@@ -150,6 +150,7 @@ extern "C"{
 void FS_CopyFile(char* FromOSPath,char* ToOSPath);
 int FS_Read(void* data, int length, fileHandle_t);
 long FS_FOpenFileRead(const char* filename, fileHandle_t* returnhandle);
+qboolean FS_IsFileFromGameDirectory(const char *filename); // OpenCJ
 long FS_FOpenFileReadThread1(const char* filename, fileHandle_t* returnhandle);
 long FS_FOpenFileReadThread2(const char* filename, fileHandle_t* returnhandle);
 fileHandle_t FS_FOpenFileWrite(const char* filename);

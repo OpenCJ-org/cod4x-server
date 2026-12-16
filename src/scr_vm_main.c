@@ -34,6 +34,7 @@
 #include "cscr_variable.h"
 #include "cscr_animtree.h"
 #include "cscr_parser.h"
+#include "opencj_script_standin.h" // OpenCJ
 
 #include <stdarg.h>
 #include <ctype.h>
@@ -768,6 +769,8 @@ void __cdecl GScr_LoadScripts(void)
 
     Scr_BeginLoadScripts();
     Scr_InitFunctions();
+    OpenCJ_ResetScriptStandIns(); // OpenCJ
+    OpenCJ_CompileSharedStandIn(); // OpenCJ
 
     g_scr_data.delete = GScr_LoadScriptAndLabel("codescripts/delete", "main", 1);
     g_scr_data.initstructs = GScr_LoadScriptAndLabel("codescripts/struct", "initstructs", 1);
@@ -780,6 +783,8 @@ void __cdecl GScr_LoadScripts(void)
     Com_sprintf(mappath, sizeof(mappath), "maps/mp/%s", mapname->string);
 
     g_scr_data.levelscript = GScr_LoadScriptAndLabel(mappath, "main", qfalse);
+    // OpenCJ: every script is compiled now; link calls into missing files.
+    OpenCJ_CompileScriptStandIns();
 
     for (i = 0; i < 4; ++i)
         Scr_SetClassMap(i);
@@ -844,6 +849,14 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
     }
     else
     {
+        // OpenCJ: a missing file that map code already referenced in this load.
+        object = OpenCJ_FindPendingScriptStandIn(handle, entriesCount, gScrParserPub.scriptfilename);
+        if (object)
+        {
+            --callScriptStackPtr;
+            SL_RemoveRefToString(handle);
+            return object;
+        }
 
         variable = GetNewVariable(gScrCompilePub.loadedscripts, handle);
 
@@ -857,8 +870,14 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
         while it is still possible to fall back to default script if our extended functionality is not available.
         */
 
-        Com_sprintf(filepath, sizeof(filepath), "%s.gsx", SL_ConvertToString(handle));
-        scr_buffer_handle = Scr_AddSourceBuffer(SL_ConvertToString(handle), filepath, TempMalloc(0), 1);
+        // OpenCJ: the shared stand-in for missing functions is generated and
+        // never read from a file, so no map can supply its body.
+        scr_buffer_handle = OpenCJ_AddSharedStandInSource(handle, filepath, sizeof(filepath));
+        if (!scr_buffer_handle)
+        {
+            Com_sprintf(filepath, sizeof(filepath), "%s.gsx", SL_ConvertToString(handle));
+            scr_buffer_handle = Scr_AddSourceBuffer(SL_ConvertToString(handle), filepath, TempMalloc(0), 1);
+        }
         if (!scr_buffer_handle)
         {
             /*
@@ -870,10 +889,25 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
 
         if (!scr_buffer_handle)
         {
+            // OpenCJ: generated source when this load compiles a stand-in.
+            scr_buffer_handle = OpenCJ_AddScriptStandInSource(handle, filepath);
+        }
+
+        if (!scr_buffer_handle)
+        {
             --callScriptStackPtr;
+            // OpenCJ: map code may reference a missing file; it becomes a stand-in
+            // later, so it must not stay marked as loaded.
+            object = OpenCJ_DeferScriptStandIn(handle, entriesCount, gScrParserPub.scriptfilename);
+            if (object)
+            {
+                RemoveVariable(gScrCompilePub.loadedscripts, handle);
+                return object;
+            }
             return 0;
         }
 		
+        OpenCJ_RecordScriptCodeStart(filepath); // OpenCJ: which script made a call
 		Scr_ScriptPreCompile( scr_buffer_handle, filepath );
 
         oldAnimTreeNames = gScrAnimPub.animTreeNames;
