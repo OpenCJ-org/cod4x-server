@@ -22,6 +22,7 @@
 
 
 
+#include "opencj_mapapi.hpp" // OpenCJ
 #include "q_shared.h"
 #include "qcommon_io.h"
 #include "qcommon_mem.h"
@@ -129,7 +130,8 @@ __cdecl void* Scr_GetFunction( const char** v_functionName, qboolean* v_develope
 		{
 			*v_developer = cmd->developer;
 			*v_functionName = cmd->name;
-			return cmd->function;
+			// OpenCJ: map scripts only get the mapper API
+			return OpenCJ_MapApi_FilterFunction(cmd->name, (void *)cmd->function, v_developer);
 		}
 	}
 	return NULL;
@@ -231,7 +233,8 @@ __cdecl void* Scr_GetMethod( const char** v_functionName, qboolean* v_developer 
 		{
 			*v_developer = cmd->developer;
 			*v_functionName = cmd->name;
-			return cmd->function;
+			// OpenCJ: map scripts only get the mapper API
+			return OpenCJ_MapApi_FilterMethod(cmd->name, (void *)cmd->function, v_developer);
 		}
 	}
 	return NULL;

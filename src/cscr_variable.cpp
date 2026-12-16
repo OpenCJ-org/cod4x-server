@@ -1068,6 +1068,24 @@ unsigned int __cdecl AllocChildThread(unsigned int self, unsigned int parentLoca
   return id;
 }
 
+// Begin OpenCJ: mapper API. Whether a canonical name is one of the engine's own
+// class fields (entity, client, HUD element, path node, vehicle node), which
+// OpenCJ's scripts share with the engine and must not compile to a private name.
+extern "C" qboolean Scr_OpenCJ_IsClassField(unsigned int canonicalName)
+{
+  unsigned int classnum;
+
+  for ( classnum = 0; classnum < CLASS_NUM_COUNT; ++classnum )
+  {
+    if ( gScrClassMap[classnum].id && FindArrayVariable(gScrClassMap[classnum].id, canonicalName) )
+    {
+      return qtrue;
+    }
+  }
+  return qfalse;
+}
+// End OpenCJ
+
 void Scr_SetClassMap(unsigned int classnum)
 {
   assert(!gScrClassMap[classnum].entArrayId);

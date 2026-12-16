@@ -1,4 +1,5 @@
 ;Imports of scr_vm:
+	extern OpenCJ_VM_Notify
 	extern Scr_RemoveThreadNotifyName
 	extern RemoveObjectVariable
 	extern GetArraySize
@@ -2979,7 +2980,7 @@ VM_ExecuteInternal_4040:
 	mov [eax], edx
 	mov edx, ebx
 	mov eax, esi
-	call VM_Notify
+	call OpenCJ_VM_Notify ; OpenCJ: mapper API
 	mov eax, [gScrVmPub+0xc]
 	mov eax, [eax]
 	mov [gFs], eax

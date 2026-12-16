@@ -9,6 +9,7 @@
 #include <float.h>
 #include <math.h>
 
+#include "opencj_mapapi.hpp"
 #include "opencj_main.hpp"
 
 #include "../server-ext/includes.hpp"
@@ -751,6 +752,7 @@ void opencj_clearPlayerMovementCheckVars(int clientNum)
 
 void opencj_addMethodsAndFunctions(void)
 {
+    OpenCJ_MapApi_AddBuiltins(); // mapper API state natives
     #include "../../server-ext/shared.hpp"
     #include "../../server-ext/gsc_custom_utils.hpp"
     #include "../../server-ext/gsc_custom_player.hpp"

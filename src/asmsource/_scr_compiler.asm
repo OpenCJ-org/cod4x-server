@@ -53,6 +53,8 @@
 	extern Scr_ShutdownAllocNode
 	extern Hunk_ClearTempMemoryHigh
 	extern Scr_LoadScriptInternal
+	extern OpenCJ_TransferFieldNameToCanonicalString
+	extern OpenCJ_CreateReferencedScriptName
 	extern FindFirstSibling
 	extern FindNextSibling
 	extern FindObject
@@ -4320,7 +4322,7 @@ EmitFunction:
 	mov [esp], eax
 	call SL_ConvertToString
 	mov [esp], eax
-	call Scr_CreateCanonicalFilename
+	call OpenCJ_CreateReferencedScriptName ; OpenCJ: mapper API
 	mov esi, eax
 	mov eax, [ebx+0x4]
 	cmp byte [scrCompileGlob+0x1c], 0x0
@@ -5975,7 +5977,7 @@ EmitVariableExpression_160:
 	mov ebx, [scrCompileGlob]
 	mov edx, [ebp-0x30]
 	mov [esp], edx
-	call SL_TransferToCanonicalString
+	call OpenCJ_TransferFieldNameToCanonicalString ; OpenCJ: mapper API
 	mov [ebx], ax
 	add esp, 0x3c
 	pop ebx
@@ -6790,7 +6792,7 @@ EmitVariableExpressionRef_10:
 EmitVariableExpressionRef_110:
 	mov ebx, [scrCompileGlob]
 	mov [esp], edi
-	call SL_TransferToCanonicalString
+	call OpenCJ_TransferFieldNameToCanonicalString ; OpenCJ: mapper API
 	mov [ebx], ax
 	add esp, 0x3c
 	pop ebx
@@ -7763,7 +7765,7 @@ EmitStatement_30:
 EmitStatement_660:
 	mov ebx, [scrCompileGlob]
 	mov [esp], esi
-	call SL_TransferToCanonicalString
+	call OpenCJ_TransferFieldNameToCanonicalString ; OpenCJ: mapper API
 	mov [ebx], ax
 	jmp EmitStatement_10
 EmitStatement_640:
@@ -10752,7 +10754,7 @@ ScriptCompile_30:
 	mov [esp], eax
 	call SL_ConvertToString
 	mov [esp], eax
-	call Scr_CreateCanonicalFilename
+	call OpenCJ_CreateReferencedScriptName ; OpenCJ: mapper API
 	mov esi, eax
 	mov eax, [ebx+0x4]
 	cmp byte [scrCompileGlob+0x1c], 0x0
