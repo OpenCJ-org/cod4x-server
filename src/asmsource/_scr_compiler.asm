@@ -55,6 +55,8 @@
 	extern Scr_LoadScriptInternal
 	extern OpenCJ_TransferFieldNameToCanonicalString
 	extern OpenCJ_CreateReferencedScriptName
+	extern OpenCJ_LinkMissingFunction
+	extern OpenCJ_FindMissingFunctionStandIn
 	extern FindFirstSibling
 	extern FindNextSibling
 	extern FindObject
@@ -4450,11 +4452,7 @@ EmitFunction_50:
 	call GetValueType
 	sub eax, 0x1
 	jz EmitFunction_110
-	mov dword [esp+0x4], _cstring_unknown_function
-	mov edx, [ebp-0x2c]
-	mov [esp], edx
-	call CompileError
-	jmp EmitFunction_120
+	jmp EmitFunction_100 ; OpenCJ: checked like an unknown name
 EmitFunction_10:
 	mov eax, [eax+0x4]
 	cmp byte [scrCompileGlob+0x1c], 0x0
@@ -4504,6 +4502,20 @@ EmitFunction_30:
 	call SL_RemoveRefToString
 	jmp EmitFunction_190
 EmitFunction_100:
+	; OpenCJ: a call from map code gets the shared stand-in.
+	mov eax, [edi]
+	mov [esp+0x4], eax
+	; The call node's script name may already be released; EmitFunction_180
+	; stored the canonical name in the last precache entry (8 bytes each).
+	mov eax, [scrCompileGlob+0x54]
+	movzx eax, word [eax-0x8]
+	mov [esp], eax
+	call OpenCJ_FindMissingFunctionStandIn
+	test eax, eax
+	jz EmitFunction_105
+	mov esi, eax
+	jmp EmitFunction_210
+EmitFunction_105:
 	mov dword [esp+0x4], _cstring_unknown_function
 	mov eax, [ebp-0x2c]
 	mov [esp], eax
@@ -10974,6 +10986,12 @@ ScriptCompile_310:
 	call FindVariable
 	test eax, eax
 	jnz ScriptCompile_340
+	; OpenCJ: calls from map code link to the shared stand-in.
+	mov [esp+0x4], esi
+	mov [esp], ebx
+	call OpenCJ_LinkMissingFunction
+	test eax, eax
+	jnz ScriptCompile_350
 	mov ecx, 0x1
 	lea edx, [ebp-0x38]
 	mov eax, ebx

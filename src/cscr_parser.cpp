@@ -470,6 +470,14 @@ Impure script locked mode here:
 extern "C"{
 
 
+/* OpenCJ: registers generated script source like Scr_ReadFile_LoadObj
+   registers a file read from disk. source must be temporary hunk memory. */
+void Scr_AddGeneratedSourceBuffer(const char *extFilename, const char *codePos, char *source, int sourceLength)
+{
+  Scr_AddSourceBufferInternal(extFilename, codePos, source, sourceLength, 1, 1);
+}
+
+
 void Scr_PrintSourcePos(conChannel_t channel, const char *filename, const char *buf, unsigned int sourcePos)
 {
   const char *s; 

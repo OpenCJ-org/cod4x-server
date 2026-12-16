@@ -1511,6 +1511,43 @@ long FS_OpenCJ_FOpenFileReadModFolder(const char *filename, fileHandle_t *file)
 }
 // End OpenCJ
 
+/* OpenCJ: whether the copy of filename that FS_FOpenFileRead would open lies
+   in the fs_game folder, loose or in one of its IWDs. qfalse when no search
+   path holds the file, for example a script that exists only in a fastfile. */
+qboolean FS_IsFileFromGameDirectory(const char *filename)
+{
+    searchpath_t *search;
+    const char *searchGameDirectory;
+    qboolean fromGameDirectory = qfalse;
+
+    if (!fs_gameDirVar->string[0])
+    {
+        return qfalse;
+    }
+
+    Sys_EnterCriticalSection(CRITSECT_FILESYSTEM);
+    for (search = fs_searchpaths; search; search = search->next)
+    {
+        // A NULL handle only asks whether this search path holds the file.
+        if (FS_FOpenFileReadDir(filename, search, NULL, 0, qfalse, 0) <= 0)
+        {
+            continue;
+        }
+        if (search->pack)
+        {
+            searchGameDirectory = search->pack->pakGamename;
+        }
+        else
+        {
+            searchGameDirectory = search->dir->gamedir;
+        }
+        fromGameDirectory = Q_stricmp(searchGameDirectory, fs_gameDirVar->string) == 0;
+        break;
+    }
+    Sys_LeaveCriticalSection(CRITSECT_FILESYSTEM);
+    return fromGameDirectory;
+}
+
 long FS_FOpenFileRead(const char *filename, fileHandle_t *file)
 {
     return FS_FOpenFileReadForThread(filename, file, 0);
