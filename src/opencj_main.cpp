@@ -87,6 +87,21 @@ static bool opencj_autoRPGEnabled[MAX_CLIENTS];
 // WEAPON_READY), and of one firing (WEAPON_FIRING, as PM_Weapon sets it).
 static const int WEAPON_STATE_READY = 0;
 static const int WEAPON_STATE_FIRING = 5;
+// What PM_Weapon gives the client for a shot, so the server's own shot looks like
+// one: the fire events (stock EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT), the view
+// model's fire animations from the hip and aimed down the sight (each with its
+// last-shot variant), the sight fraction above which a shot counts as aimed, the
+// animation toggle bit that restarts an animation, and the highest pm_type that
+// animates the weapon (read from asmsource/_bg_weapons.asm).
+static const int EVENT_FIRE_WEAPON = 0x1a;
+static const int EVENT_FIRE_WEAPON_LASTSHOT = 0x1b;
+static const int WEAPON_ANIM_HIP_FIRE = 2;
+static const int WEAPON_ANIM_HIP_FIRE_LASTSHOT = 3;
+static const int WEAPON_ANIM_ADS_FIRE = 5;
+static const int WEAPON_ANIM_ADS_FIRE_LASTSHOT = 6;
+static const float WEAPON_ADS_FIRE_FRACTION = 0.75f;
+static const int WEAPON_ANIM_TOGGLE_BIT = 0x200;
+static const int MAX_ANIMATED_PM_TYPE = 6;
 // Pitch of the aim: down as far as the game lets a player look (player_view_pitch_down).
 static const float RPG_AIM_DOWN_PITCH = 85.0f;
 // Facing more than 90 degrees away from the horizontal velocity at least this
@@ -1114,6 +1129,8 @@ static void reportFastFrames(client_t *client, const usercmd_t *movementCommand)
 
 // The engine's FireWeapon (asmsource/_g_weapon.asm): fires the entity's current weapon.
 extern "C" void FireWeapon(gentity_t *ent, int gameTime);
+// The engine's PM_AddEvent (asmsource/_bg_pmove.asm): a predictable player event.
+extern "C" void PM_AddEvent(playerState_t *playerState, int newEvent);
 
 // Fires the rocket launcher in the player's hands for the tutorial's Auto RPG
 // "full", right after the command that bounced: the push then comes after that
@@ -1151,6 +1168,22 @@ static void opencj_autoFireRPG(gentity_t *player)
     playerState->ammoclip[clipIndex]--;
     playerState->weaponstate = WEAPON_STATE_FIRING;
     playerState->weaponTime = weaponDef->iFireTime;
+    // The client sees the shot as its own: the fire animation and the fire event
+    // (flash, sound, kick), as PM_Weapon sets them. The event is added after this
+    // command's ClientEvents, so the server does not fire a second time for it.
+    bool isLastShot = playerState->ammoclip[clipIndex] == 0;
+    bool isAimed = playerState->fWeaponPosFrac > WEAPON_ADS_FIRE_FRACTION;
+    int fireAnim = isLastShot ? WEAPON_ANIM_HIP_FIRE_LASTSHOT : WEAPON_ANIM_HIP_FIRE;
+    if (isAimed)
+    {
+        fireAnim = isLastShot ? WEAPON_ANIM_ADS_FIRE_LASTSHOT : WEAPON_ANIM_ADS_FIRE;
+    }
+    if (playerState->pm_type <= MAX_ANIMATED_PM_TYPE)
+    {
+        int toggle = (playerState->weapAnim & WEAPON_ANIM_TOGGLE_BIT) ^ WEAPON_ANIM_TOGGLE_BIT;
+        playerState->weapAnim = toggle | fireAnim;
+    }
+    PM_AddEvent(playerState, isLastShot ? EVENT_FIRE_WEAPON_LASTSHOT : EVENT_FIRE_WEAPON);
     FireWeapon(player, playerState->commandTime);
 }
 
