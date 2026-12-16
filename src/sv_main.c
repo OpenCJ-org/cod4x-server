@@ -2113,8 +2113,10 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
     char newchallenge[65];
     msg_t singlemsg;
     int ic;
-    int k;
-    client_t* cl;
+
+    // OpenCJ: requests are ignored even from an authoritative master server
+    // (see cases 2 and 3), so this flag no longer changes anything here.
+    (void)authoritative;
 
     while(msg->readcount < msg->cursize)
     {
@@ -2170,42 +2172,26 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
                 }
                 break;
             case 2:
-                //Remote enforced restart (Usually for protocol mismatch) (Servers which don't respond to this are usually rendered obsolete soon after a new protocol update)
+                // OpenCJ: a master server may ask the server to restart, and
+                // upstream obeys an authoritative ('*') one. OpenCJ servers
+                // restart only when their operator decides, so the request is
+                // logged and ignored whatever the master server list says.
                 ic = MSG_ReadLong(&singlemsg);
                 if(ic == 1)
                 {
                     MSG_ReadString(&singlemsg, stringline, sizeof(stringline));
-                    if(authoritative)
-                    {
-                        Q_strncpyz(svs.sysrestartmessage, stringline, sizeof(svs.sysrestartmessage));
-                        Com_Printf(CON_CHANNEL_SERVER,"Received restart message: %s\n", svs.sysrestartmessage);
-                        for(cl = svs.clients, k = 0; k < sv_maxclients->integer; ++k, ++cl)//Restart server immediately when empty
-                        {
-                            if(cl->state == CS_ACTIVE && cl->netchan.remoteAddress.type != NA_BOT)
-                            {
-                                break;
-                            }
-                        }
-                        if(k == sv_maxclients->integer)
-                        {
-                            Cbuf_AddText("map_restart;\n");
-                        }
-                    }else{
-                        Com_Printf(CON_CHANNEL_SERVER,"Received restart message from masterserver which is not authoritative. Ignoring\n");
-                    }
+                    Com_Printf(CON_CHANNEL_SERVER,"Ignored a restart request from a master server: %s\n", stringline);
                 }
                 break;
             case 3:
+                // OpenCJ: upstream shows an authoritative master server's
+                // broadcast text to every player. Only OpenCJ decides what
+                // players see, so the text is logged and not shown.
                 ic = MSG_ReadLong(&singlemsg);
                 if(ic == 1)
                 {
                     MSG_ReadString(&singlemsg, stringline, sizeof(stringline));
-                    if(authoritative)
-                    {
-                        SV_SendServerCommand(NULL, "h \"^5Broadcast^7: %s\"\n", stringline);
-                    }else{
-                        Com_Printf(CON_CHANNEL_SERVER,"Received broadcast message from masterserver which is not authoritative. Ignoring\n");
-                    }
+                    Com_Printf(CON_CHANNEL_SERVER,"Ignored a broadcast from a master server: %s\n", stringline);
                 }
                 break;
             default:
