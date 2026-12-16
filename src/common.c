@@ -21,6 +21,7 @@
 */
 
 #include "opencj_main.hpp" // OpenCJ
+#include "opencj_cod4x_services.h" // OpenCJ
 
 #include "q_shared.h"
 #include "qcommon_io.h"
@@ -99,7 +100,6 @@ static int watchdog_timer;
 void Com_WriteConfig_f( void );
 void Com_WriteConfiguration( void );
 void* Debug_HitchWatchdog(void*);
-void Com_DownloadAndExecGlobalConfig();
 /*
 ========================================================================
 
@@ -716,7 +716,8 @@ void Com_Init(char* commandLine){
     Sys_Init();
 	NET_Init();
 
-	Com_DownloadAndExecGlobalConfig();
+	// OpenCJ: reads only the master server list; runs nothing from CoD4x.
+	OpenCJ_LoadMasterServersFromGlobalConfig();
 
     // Ridgepig: disable updates for now, so that we have time to apply our code into it
     //Sec_Update( qfalse );
@@ -1624,77 +1625,3 @@ void Init_Watchdog()
 }
 
 
-qboolean Com_TryDownloadAndExecGlobalConfig()
-{
-	ftRequest_t* curfileobj;
-	int transret;
-	char content[8192];
-	char globconfospath[1024];
-
-	qboolean result = qfalse;
-	curfileobj = HTTPRequest("https://raw.githubusercontent.com/callofduty4x/CoD4x_Server/master/globalconfig.cfg", "GET", NULL, "Accept: text/plain; charset=utf-8\r\n");
-
-	if(curfileobj == NULL)
-	{
-		return result;
-	}
-	do
-	{
-		transret = FileDownloadSendReceive( curfileobj );
-		Sys_SleepUSec(20000);
-	} while (transret == 0);
-
-	if(transret < 0)
-	{
-		FileDownloadFreeRequest(curfileobj);
-		return result;
-	}
-
-	if(curfileobj->code != 200)
-	{
-		Com_Printf(CON_CHANNEL_SERVER,"Downloading of global config has failed with the following http code: %d\n", curfileobj->code);
-		FileDownloadFreeRequest(curfileobj);
-		return result;
-	}
-
-	if(sizeof(content) <= curfileobj->contentLength)
-	{
-		FileDownloadFreeRequest(curfileobj);
-		return result;
-	}
-
-	Q_strncpyz(content, (const char*)curfileobj->recvmsg.data + curfileobj->headerLength, curfileobj->contentLength +1);
-
-	if(strstr(content, "CoD4X Global Config"))
-	{
-		FS_BuildOSPathForThread(fs_homepath->string, "globalconfig.cfg", "", globconfospath, 0 );
-		FS_StripTrailingSeperator( globconfospath );
-
-		FS_WriteFileOSPath(globconfospath, content, strlen(content));
-        Cbuf_AddText( content );
-        Cbuf_AddText( "\n" );
-        Cbuf_Execute();
-		result = qtrue;
-	}
-	FileDownloadFreeRequest(curfileobj);
-	return result;
-}
-
-void Com_DownloadAndExecGlobalConfig()
-{
-	char* buf;
-	char globconfospath[1024];
-
-	if(!Com_TryDownloadAndExecGlobalConfig())
-	{
-		FS_BuildOSPathForThread(fs_homepath->string, "globalconfig.cfg", "", globconfospath, 0 );
-		FS_StripTrailingSeperator( globconfospath );
-		if(FS_ReadFileOSPath(globconfospath, (void**)&buf) >= 0)
-		{
-            Cbuf_AddText( buf );
-            Cbuf_AddText( "\n" );
-            Cbuf_Execute();
-   			FS_FreeFileOSPath(buf);
-		}
-	}
-}

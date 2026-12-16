@@ -56,6 +56,7 @@
 #include "sec_crypto.h"
 
 #include <string.h>
+#include "opencj_cod4x_services.h" // OpenCJ
 #include <stdarg.h>
 #include <unistd.h>
 
@@ -3149,7 +3150,9 @@ void SV_InitCvarsOnce(void){
     sv_master[0] = Cvar_RegisterString("sv_master1", "", 0, "A masterserver name");
     sv_master[1] = Cvar_RegisterString("sv_master2", "", 0, "A masterserver name");
 
-    sv_masterservers = Cvar_RegisterString("sv_masterservers", "", 0, "Official used masterservers separated by ;");
+    // OpenCJ: the default comes from the CoD4x global config's master line or a
+    // built-in list; a command-line +set still wins.
+    sv_masterservers = Cvar_RegisterString("sv_masterservers", OpenCJ_MasterServersDefault(), 0, "Official used masterservers separated by ;");
 
     sv_g_gametype = Cvar_RegisterString("g_gametype", "war", 0x24, "Current game type");
     sv_mapname = Cvar_RegisterString("mapname", "", CVAR_ROM | CVAR_SERVERINFO, "Current map name");
