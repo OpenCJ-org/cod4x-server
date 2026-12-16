@@ -1115,14 +1115,51 @@ void MapPlayLoopSound(scr_entref_t entity)
     }
 }
 
+// Sounds sent to one player as local sounds, by alias index (its low byte, as the
+// engine sends it): the map's sounds and the music ocjPlayMusic plays. A long one keeps
+// playing on the player's game, so switching the setting off stops these too.
+const char LOCAL_SOUND_COMMAND = 's';
+const char STOP_LOCAL_SOUND_COMMAND = 'k';
+std::set<int> localMapSounds[MAP_MOVEMENT_PLAYER_LIMIT];
+std::set<int> localMapMusic[MAP_MOVEMENT_PLAYER_LIMIT];
+
+int LocalSoundIndex(const char *alias)
+{
+    return G_SoundAliasIndex(alias) & 0xff;
+}
+
+// As the engine's playLocalSound sends it.
+void SendLocalSound(int slot, int index)
+{
+    SV_GameSendServerCommand(slot, 0, va("%c %i", LOCAL_SOUND_COMMAND, index));
+}
+
+// As the engine's stopLocalSound sends it, but reliably: a lost stop leaves the sound on.
+void StopLocalSounds(int slot, std::set<int> &sounds)
+{
+    for (std::set<int>::const_iterator index = sounds.begin(); index != sounds.end(); ++index)
+    {
+        SV_GameSendServerCommand(slot, 1, va("%c %i", STOP_LOCAL_SOUND_COMMAND, *index));
+    }
+    sounds.clear();
+}
+
 void MapPlayLocalSound(scr_entref_t entity)
 {
     int slot = PlayerSlot(entity);
-    if (slot >= 0 && mapSoundsOff[slot])
+    if (slot < 0)
+    {
+        // The engine's own errors for a non-player.
+        CallOriginalMethod("playlocalsound", entity);
+        return;
+    }
+    if (mapSoundsOff[slot])
     {
         return;
     }
-    CallOriginalMethod("playlocalsound", entity);
+    int index = LocalSoundIndex(Scr_GetString(0));
+    SendLocalSound(slot, index);
+    localMapSounds[slot].insert(index);
 }
 
 void MapPlaySoundToPlayer(scr_entref_t entity)
@@ -1304,6 +1341,7 @@ void OpenCJ_SetMapAudio(scr_entref_t entity)
         return;
     }
     bool musicWasOff = mapMusicOff[slot];
+    bool soundsWereOff = mapSoundsOff[slot];
     mapMusicOff[slot] = (Scr_GetInt(0) == 0);
     mapSoundsOff[slot] = (Scr_GetInt(1) == 0);
     if (IsConnectedSlot(slot))
@@ -1312,8 +1350,43 @@ void OpenCJ_SetMapAudio(scr_entref_t entity)
         if (mapMusicOff[slot] && !musicWasOff)
         {
             SV_GameSendServerCommand(slot, 1, va("%c %i", MUSIC_STOP_COMMAND, 0));
+            StopLocalSounds(slot, localMapMusic[slot]);
+        }
+        if (mapSoundsOff[slot] && !soundsWereOff)
+        {
+            StopLocalSounds(slot, localMapSounds[slot]);
         }
     }
+}
+
+// GSC: player playMapMusicForPlayer(<alias>), player stopMapMusicForPlayer(). OpenCJ's
+// side of ocjPlayMusic and ocjStopMusic: music for one player, following mapmusic.
+void OpenCJ_PlayMapMusicForPlayer(scr_entref_t entity)
+{
+    int slot = PlayerSlot(entity);
+    if (slot < 0)
+    {
+        Scr_ObjectError("not a player");
+        return;
+    }
+    if (mapMusicOff[slot])
+    {
+        return;
+    }
+    int index = LocalSoundIndex(Scr_GetString(0));
+    SendLocalSound(slot, index);
+    localMapMusic[slot].insert(index);
+}
+
+void OpenCJ_StopMapMusicForPlayer(scr_entref_t entity)
+{
+    int slot = PlayerSlot(entity);
+    if (slot < 0)
+    {
+        Scr_ObjectError("not a player");
+        return;
+    }
+    StopLocalSounds(slot, localMapMusic[slot]);
 }
 
 void OpenCJ_HasJoinPassword()
@@ -1382,6 +1455,11 @@ void OpenCJ_MapApi_BeginLoad(void)
         mapLoopSoundIndex[number] = 0;
         shakeEventTime[number] = 0;
     }
+    for (unsigned int slot = 0; slot < MAP_MOVEMENT_PLAYER_LIMIT; slot++)
+    {
+        localMapSounds[slot].clear();
+        localMapMusic[slot].clear();
+    }
 }
 
 void OpenCJ_MapApi_AddBuiltins(void)
@@ -1391,6 +1469,8 @@ void OpenCJ_MapApi_AddBuiltins(void)
     Scr_AddMethod("setmapmovementallowed", OpenCJ_SetMapMovementAllowed, qfalse);
     Scr_AddMethod("takemapmovedflag", OpenCJ_TakeMapMovedFlag, qfalse);
     Scr_AddMethod("setmapaudio", OpenCJ_SetMapAudio, qfalse);
+    Scr_AddMethod("playmapmusicforplayer", OpenCJ_PlayMapMusicForPlayer, qfalse);
+    Scr_AddMethod("stopmapmusicforplayer", OpenCJ_StopMapMusicForPlayer, qfalse);
     Scr_AddMethod("shakescreenforplayer", OpenCJ_ShakeScreenForPlayer, qfalse);
 }
 
