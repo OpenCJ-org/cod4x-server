@@ -38,6 +38,7 @@ extern "C" {
 #include "qcommon.h"
 #include "cvar.h"
 #include "server.h"
+#include "g_shared.h"
 }
 
 extern "C" {
@@ -401,9 +402,15 @@ const char *CompilingFileName()
 }
 
 // Prints one line per refused call site and map load, so the log shows each map's
-// refused calls once without flooding.
+// refused calls once without flooding. CoD4's own scripts from its fastfiles are
+// left out: they are the same on every map (debug and file helpers no map needs),
+// and listing them would bury what the map's own files call.
 void LogRefusedBuiltin(const char *kind, const char *name, const char *reason)
 {
+    if (currentScriptFromStock)
+    {
+        return;
+    }
     std::string key = std::string(CompilingFileName()) + "|" + kind + "|" + name;
     if (!loggedRefusals.insert(key).second)
     {
@@ -877,6 +884,227 @@ void MapSetWeaponAmmoStock(scr_entref_t entity)
     MapWeaponCall("setweaponammostock", entity);
 }
 
+// ---------------------------------------------------------------- map music and sounds
+// Players choose whether they hear map music (mapmusic) and map sounds (mapsounds).
+// Music is a server command to each player, the ambient track a configstring sent to
+// each player (the shared value stays empty, so a player who joins hears it only once
+// OpenCJ calls setMapAudio for them), and map sound events and loop sounds are left
+// out of the snapshots of players who turned map sounds off.
+
+extern "C" {
+gentity_t *G_TempEntity(const vec3_t origin, int event);
+int G_SoundAliasIndex(const char *name);
+}
+
+const int AMBIENT_CONFIGSTRING = 821;
+const char MUSIC_PLAY_COMMAND = 'o';
+const char MUSIC_STOP_COMMAND = 'p';
+const int EVENT_TYPE_OFFSET = 0x11;
+const int SOUND_EVENT = 3;
+const int MASTER_SOUND_EVENT = 4;
+const int BROADCAST_ENTITY_FLAG = 0x8;
+const int MAP_SOUND_ENTITY_LIMIT = 1024;
+
+bool mapMusicOff[MAP_MOVEMENT_PLAYER_LIMIT];
+bool mapSoundsOff[MAP_MOVEMENT_PLAYER_LIMIT];
+std::string mapAmbientTrack;
+// Sound events and loop sounds a map script started, by entity number. An event entity
+// is matched by its event time and type, a loop sound by its sound index, so a reused
+// entity slot is not hidden by mistake.
+int mapSoundEventTime[MAP_SOUND_ENTITY_LIMIT];
+int mapSoundEventType[MAP_SOUND_ENTITY_LIMIT];
+int mapLoopSoundIndex[MAP_SOUND_ENTITY_LIMIT];
+
+bool IsConnectedSlot(int slot)
+{
+    return svs.clients[slot].state >= CS_PRIMED;
+}
+
+int AudioSlotCount()
+{
+    return std::min(sv_maxclients->integer, (int)MAP_MOVEMENT_PLAYER_LIMIT);
+}
+
+// The engine's fade times: seconds to whole milliseconds, never negative.
+int FadeMilliseconds(int parameter)
+{
+    if ((int)Scr_GetNumParam() <= parameter)
+    {
+        return 0;
+    }
+    int fadeMs = (int)floorf(Scr_GetFloat(parameter) * 1000.0f + 0.5f);
+    return std::max(fadeMs, 0);
+}
+
+void MapMusicPlay()
+{
+    const char *command = va("%c %s 1", MUSIC_PLAY_COMMAND, Scr_GetString(0));
+    for (int slot = 0; slot < AudioSlotCount(); slot++)
+    {
+        if (IsConnectedSlot(slot) && !mapMusicOff[slot])
+        {
+            SV_GameSendServerCommand(slot, 1, command);
+        }
+    }
+}
+
+void MapMusicStop()
+{
+    SV_GameSendServerCommand(-1, 1, va("%c %i", MUSIC_STOP_COMMAND, FadeMilliseconds(0)));
+}
+
+void SendAmbientTrack(int slot)
+{
+    const char *track = "";
+    if (!mapMusicOff[slot])
+    {
+        track = mapAmbientTrack.c_str();
+    }
+    SV_SendServerCommandNoLoss(&svs.clients[slot], "%c %i %s", 'd', AMBIENT_CONFIGSTRING, track);
+}
+
+void SendAmbientTrackToAll()
+{
+    for (int slot = 0; slot < AudioSlotCount(); slot++)
+    {
+        if (IsConnectedSlot(slot))
+        {
+            SendAmbientTrack(slot);
+        }
+    }
+}
+
+// The engine's ambientPlay and ambientStop values: the alias and the level time at
+// which the fade ends.
+void MapAmbientPlay()
+{
+    const char *alias = Scr_GetString(0);
+    int fadeEnd = level.time + FadeMilliseconds(1);
+    if (alias[0] == '\0')
+    {
+        mapAmbientTrack = va("t\\%i", fadeEnd);
+    }
+    else
+    {
+        mapAmbientTrack = va("n\\%s\\t\\%i", alias, fadeEnd);
+    }
+    SendAmbientTrackToAll();
+}
+
+void MapAmbientStop()
+{
+    mapAmbientTrack = va("t\\%i", level.time + FadeMilliseconds(0));
+    SendAmbientTrackToAll();
+}
+
+// The engine's playSound and playSoundAsMaster, remembering the event as a map sound.
+void PlayMapSoundEvent(scr_entref_t entity, int soundEvent, const char *name)
+{
+    if (entity.classnum != 0)
+    {
+        Scr_ObjectError("not an entity");
+        return;
+    }
+    if (Scr_GetNumParam() != 1)
+    {
+        Scr_Error(va("%s has %d parameters", name, Scr_GetNumParam()));
+        return;
+    }
+    gentity_t *source = &g_entities[entity.entnum];
+    int soundIndex = G_SoundAliasIndex(Scr_GetString(0));
+    gentity_t *event = G_TempEntity(source->r.currentOrigin, soundEvent);
+    event->r.svFlags |= BROADCAST_ENTITY_FLAG;
+    event->s.eventParm = soundIndex & 0xff;
+    int number = event->s.number;
+    if (number >= 0 && number < MAP_SOUND_ENTITY_LIMIT)
+    {
+        mapSoundEventTime[number] = event->eventTime;
+        mapSoundEventType[number] = event->s.eType;
+    }
+}
+
+void MapPlaySound(scr_entref_t entity)
+{
+    PlayMapSoundEvent(entity, SOUND_EVENT, "playSound");
+}
+
+void MapPlaySoundAsMaster(scr_entref_t entity)
+{
+    PlayMapSoundEvent(entity, MASTER_SOUND_EVENT, "playSoundAsMaster");
+}
+
+// ---------------------------------------------------------------- one player's screen shake
+// The engine's earthquake is an event every player near it receives. A map's shake is
+// the same event, sent only to its player: the other players' snapshots leave it out.
+
+const int EARTHQUAKE_EVENT = 0x3d;
+// A radius far beyond any map, so the shake does not fade while the player moves.
+const float ONE_PLAYER_SHAKE_RADIUS = 100000.0f;
+
+int shakeEventTime[MAP_SOUND_ENTITY_LIMIT];
+int shakeOwner[MAP_SOUND_ENTITY_LIMIT];
+
+// GSC: player shakeScreenForPlayer(<scale>, <seconds>). OpenCJ's side of the mapper
+// API's ocjScreenShake; map scripts cannot call it.
+void OpenCJ_ShakeScreenForPlayer(scr_entref_t entity)
+{
+    int slot = PlayerSlot(entity);
+    if (slot < 0)
+    {
+        Scr_ObjectError("not a player");
+        return;
+    }
+    float scale = Scr_GetFloat(0);
+    int durationMs = (int)floorf(Scr_GetFloat(1) * 1000.0f + 0.5f);
+    if (scale <= 0.0f || durationMs <= 0)
+    {
+        return;
+    }
+    gentity_t *player = &g_entities[slot];
+    gentity_t *event = G_TempEntity(player->r.currentOrigin, EARTHQUAKE_EVENT);
+    // The fields GScr_Earthquake fills: scale, radius and duration.
+    unsigned char *state = (unsigned char *)&event->s;
+    *(float *)(state + 0x54) = scale;
+    *(float *)(state + 0x58) = ONE_PLAYER_SHAKE_RADIUS;
+    *(int *)(state + 0x5c) = durationMs;
+    int number = event->s.number;
+    if (number >= 0 && number < MAP_SOUND_ENTITY_LIMIT)
+    {
+        shakeEventTime[number] = event->eventTime;
+        shakeOwner[number] = slot;
+    }
+}
+
+void MapPlayLoopSound(scr_entref_t entity)
+{
+    CallOriginalMethod("playloopsound", entity);
+    if (entity.classnum == 0 && entity.entnum < (unsigned int)MAP_SOUND_ENTITY_LIMIT)
+    {
+        mapLoopSoundIndex[entity.entnum] = g_entities[entity.entnum].s.loopSound;
+    }
+}
+
+void MapPlayLocalSound(scr_entref_t entity)
+{
+    int slot = PlayerSlot(entity);
+    if (slot >= 0 && mapSoundsOff[slot])
+    {
+        return;
+    }
+    CallOriginalMethod("playlocalsound", entity);
+}
+
+void MapPlaySoundToPlayer(scr_entref_t entity)
+{
+    gentity_t *listener = Scr_GetEntity(1);
+    if (listener != NULL && listener->s.number >= 0 && listener->s.number < (int)MAP_MOVEMENT_PLAYER_LIMIT &&
+        mapSoundsOff[listener->s.number])
+    {
+        return;
+    }
+    CallOriginalMethod("playsoundtoplayer", entity);
+}
+
 void *WrapperFor(const char *name)
 {
     static std::map<std::string, void *> wrappers;
@@ -900,6 +1128,15 @@ void *WrapperFor(const char *name)
         wrappers["givestartammo"] = (void *)MapGiveStartAmmo;
         wrappers["setweaponammoclip"] = (void *)MapSetWeaponAmmoClip;
         wrappers["setweaponammostock"] = (void *)MapSetWeaponAmmoStock;
+        wrappers["musicplay"] = (void *)MapMusicPlay;
+        wrappers["musicstop"] = (void *)MapMusicStop;
+        wrappers["ambientplay"] = (void *)MapAmbientPlay;
+        wrappers["ambientstop"] = (void *)MapAmbientStop;
+        wrappers["playsound"] = (void *)MapPlaySound;
+        wrappers["playsoundasmaster"] = (void *)MapPlaySoundAsMaster;
+        wrappers["playloopsound"] = (void *)MapPlayLoopSound;
+        wrappers["playlocalsound"] = (void *)MapPlayLocalSound;
+        wrappers["playsoundtoplayer"] = (void *)MapPlaySoundToPlayer;
     }
     std::map<std::string, void *>::const_iterator found = wrappers.find(CanonicalPath(name));
     if (found == wrappers.end())
@@ -1023,6 +1260,31 @@ void *CoreWrapperFor(const char *name)
 
 // OpenCJ natives for the mapper API's own state. Map scripts cannot call them: they
 // are not in the table.
+
+// GSC: player setMapAudio(<music on>, <sounds on>). Sends the map's ambient track
+// again (or silence) and stops map music the player just turned off. OpenCJ calls it
+// when a player joins and when they change mapmusic or mapsounds.
+void OpenCJ_SetMapAudio(scr_entref_t entity)
+{
+    int slot = PlayerSlot(entity);
+    if (slot < 0)
+    {
+        Scr_ObjectError("not a player");
+        return;
+    }
+    bool musicWasOff = mapMusicOff[slot];
+    mapMusicOff[slot] = (Scr_GetInt(0) == 0);
+    mapSoundsOff[slot] = (Scr_GetInt(1) == 0);
+    if (IsConnectedSlot(slot))
+    {
+        SendAmbientTrack(slot);
+        if (mapMusicOff[slot] && !musicWasOff)
+        {
+            SV_GameSendServerCommand(slot, 1, va("%c %i", MUSIC_STOP_COMMAND, 0));
+        }
+    }
+}
+
 void OpenCJ_HasJoinPassword()
 {
     cvar_t *password = Cvar_FindVar("g_password");
@@ -1079,6 +1341,16 @@ void OpenCJ_MapApi_BeginLoad(void)
         mapMovementBlocked[slot] = false;
         movedByMap[slot] = false;
     }
+    // Players keep their music and sound choices across maps; the map's sounds and
+    // ambient track do not.
+    mapAmbientTrack.clear();
+    for (int number = 0; number < MAP_SOUND_ENTITY_LIMIT; number++)
+    {
+        mapSoundEventTime[number] = 0;
+        mapSoundEventType[number] = 0;
+        mapLoopSoundIndex[number] = 0;
+        shakeEventTime[number] = 0;
+    }
 }
 
 void OpenCJ_MapApi_AddBuiltins(void)
@@ -1087,6 +1359,37 @@ void OpenCJ_MapApi_AddBuiltins(void)
     Scr_AddFunction("hasjoinpassword", OpenCJ_HasJoinPassword, qfalse);
     Scr_AddMethod("setmapmovementallowed", OpenCJ_SetMapMovementAllowed, qfalse);
     Scr_AddMethod("takemapmovedflag", OpenCJ_TakeMapMovedFlag, qfalse);
+    Scr_AddMethod("setmapaudio", OpenCJ_SetMapAudio, qfalse);
+    Scr_AddMethod("shakescreenforplayer", OpenCJ_ShakeScreenForPlayer, qfalse);
+}
+
+qboolean OpenCJ_MapApi_HideSnapshotEntity(int clientNum, void *entityStateCopy)
+{
+    entityState_t *state = (entityState_t *)entityStateCopy;
+    int number = state->number;
+    if (number < 0 || number >= MAP_SOUND_ENTITY_LIMIT)
+    {
+        return qfalse;
+    }
+    if (shakeEventTime[number] != 0 && g_entities[number].eventTime == shakeEventTime[number] &&
+        state->eType == EVENT_TYPE_OFFSET + EARTHQUAKE_EVENT)
+    {
+        return shakeOwner[number] != clientNum ? qtrue : qfalse;
+    }
+    if (clientNum < 0 || clientNum >= (int)MAP_MOVEMENT_PLAYER_LIMIT || !mapSoundsOff[clientNum])
+    {
+        return qfalse;
+    }
+    if (mapSoundEventTime[number] != 0 && g_entities[number].eventTime == mapSoundEventTime[number] &&
+        state->eType == mapSoundEventType[number])
+    {
+        return qtrue;
+    }
+    if (mapLoopSoundIndex[number] != 0 && state->loopSound == mapLoopSoundIndex[number])
+    {
+        state->loopSound = 0;
+    }
+    return qfalse;
 }
 
 qboolean OpenCJ_MapApi_IsReservedScriptName(const char *scriptName)

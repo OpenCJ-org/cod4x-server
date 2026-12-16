@@ -32,8 +32,9 @@ extern opencjScriptLookup_t opencj_scriptLookup;
 // map's scripts, refusal log, dvar store and movement state.
 void OpenCJ_MapApi_BeginLoad(void);
 
-// Registers OpenCJ's natives for the mapper API's state (getMapDvar,
-// setMapMovementAllowed, takeMapMovedFlag). Map scripts cannot call them.
+// Registers OpenCJ's natives for the mapper API's state (getMapDvar, hasJoinPassword,
+// setMapMovementAllowed, takeMapMovedFlag, setMapAudio, shakeScreenForPlayer). Map
+// scripts cannot call them.
 void OpenCJ_MapApi_AddBuiltins(void);
 
 // Finds and reads a script's source for Scr_LoadScriptInternal under the mapper API
@@ -64,6 +65,12 @@ void *OpenCJ_MapApi_FilterMethod(const char *name, void *method, qboolean *devel
 
 // Whether a path names one of OpenCJ's own folders, which map files may never supply.
 qboolean OpenCJ_MapApi_IsReservedScriptName(const char *scriptName);
+
+// Called while building a player's snapshot, for each entity state copied into it: true
+// leaves out another player's map screen shake and, for a player who turned mapsounds
+// off, a map's sound event; a map's loop sound is cleared in that player's copy. entityStateCopy is the snapshot's own
+// entityState_t (void here so C files need no game headers).
+qboolean OpenCJ_MapApi_HideSnapshotEntity(int clientNum, void *entityStateCopy);
 
 // Called by the compiler (asm) for every script a script references or includes,
 // instead of Scr_CreateCanonicalFilename. In a map's own scripts, a stock script old
