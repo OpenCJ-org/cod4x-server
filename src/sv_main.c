@@ -320,7 +320,7 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
 {
   int v4;
   int i;
-//  int j;
+  int j;
   int index;
   char string[64];
 
@@ -340,6 +340,13 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
 
     }
 
+    // Begin OpenCJ: sv_debugReliableCmds prints each reliable command a client gets.
+    if ( sv_debugReliableCmds->boolean )
+    {
+        Com_PrintNoRedirect(CON_CHANNEL_SERVER, "reliable %i -> %i: %s\n", client->reliableSequence + 1,
+                            (int)(client - svs.clients), cmd);
+    }
+    // End OpenCJ
     v4 = sub_530FC0(client, cmd);
 
     if ( v4 < 0 )
@@ -357,14 +364,16 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
     if ( client->reliableSequence - client->reliableAcknowledge == (MAX_RELIABLE_COMMANDS + 1) )
     {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"Client: %i lost reliable commands\n", client - svs.clients);
-#if 0
+    // OpenCJ: the pending commands, with sv_debugReliableCmds.
+    if ( sv_debugReliableCmds->boolean )
+    {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"===== pending server commands =====\n");
         for ( j = client->reliableAcknowledge + 1; j <= client->reliableSequence; ++j )
     {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"cmd %5d: %8d: %s\n", j, client->reliableCommands[j & (MAX_RELIABLE_COMMANDS - 1)].cmdTime, &client->reliableCommands[j & (MAX_RELIABLE_COMMANDS - 1)].command);
     }
     Com_PrintNoRedirect(CON_CHANNEL_SERVER,"cmd %5d: %8d: %s\n", j, svs.time, cmd);
-#endif
+    }
 
     NET_OutOfBandPrint( NS_SERVER, &client->netchan.remoteAddress, "disconnect" );
     SV_DelayDropClient(client, "EXE_SERVERCOMMANDOVERFLOW");

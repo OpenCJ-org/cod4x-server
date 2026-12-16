@@ -38,7 +38,11 @@ extern "C" {
 #include "qcommon.h"
 #include "cvar.h"
 #include "server.h"
+#include "xassets.h"
 #include "g_shared.h"
+
+// db_load.cpp: true when no loaded fastfile holds the asset (only a default stands in).
+bool __cdecl DB_IsXAssetDefault(XAssetType type, const char *name);
 }
 
 extern "C" {
@@ -100,6 +104,8 @@ struct CodeRange
     opencjScriptClass_t scriptClass;
     // CoD4's own code from a stock fastfile: its refused uses are not logged.
     bool fromStock;
+    // The script file, so run-time messages can name it.
+    std::string file;
 };
 
 // Packs the current script's kind and origin for EnterScript/LeaveScript.
@@ -115,6 +121,8 @@ std::map<std::string, opencjScriptClass_t> loadedScriptClasses;
 std::set<std::string> loggedRefusals;
 // Compiled code in program order; each entry starts a stretch of one script kind.
 std::vector<CodeRange> codeRanges;
+// The files being compiled, innermost last (a file's references compile inside it).
+std::vector<std::string> compilingFiles;
 
 const MapApiTable &FunctionTable()
 {
@@ -239,6 +247,15 @@ unsigned int CompiledCodeOffset()
 // Records that code compiled from now on belongs to a script of this kind. Code is
 // emitted file by file: a file's own code is complete before the scripts it
 // references are compiled.
+std::string CurrentCompilingFile()
+{
+    if (compilingFiles.empty())
+    {
+        return std::string();
+    }
+    return compilingFiles.back();
+}
+
 void MarkCodeStart(opencjScriptClass_t scriptClass)
 {
     if (gScrVarPub.programBuffer == NULL)
@@ -250,12 +267,14 @@ void MarkCodeStart(opencjScriptClass_t scriptClass)
     {
         codeRanges.back().scriptClass = scriptClass;
         codeRanges.back().fromStock = currentScriptFromStock;
+        codeRanges.back().file = CurrentCompilingFile();
         return;
     }
     CodeRange range;
     range.startOffset = offset;
     range.scriptClass = scriptClass;
     range.fromStock = currentScriptFromStock;
+    range.file = CurrentCompilingFile();
     codeRanges.push_back(range);
 }
 
@@ -290,6 +309,21 @@ opencjScriptClass_t ClassOfCode(const char *codePos)
         return OPENCJ_SCRIPT_CORE;
     }
     return range->scriptClass;
+}
+
+// The file of the running script, as " (file)" for messages, or "".
+std::string CallerFileSuffix()
+{
+    if (gScrVmPub.function_frame == NULL)
+    {
+        return std::string();
+    }
+    const CodeRange *range = RangeOfCode(gScrVmPub.function_frame->fs.pos);
+    if (range == NULL || range->file.empty())
+    {
+        return std::string();
+    }
+    return " (" + range->file + ")";
 }
 
 // Whether the running script is CoD4's own stock code (from a stock fastfile).
@@ -574,8 +608,8 @@ void LogRefusedUse(const char *kind, const char *name, const char *reason)
     {
         return;
     }
-    Com_PrintWarning(CON_CHANNEL_SCRIPT, "OpenCJ mapper API: a map script %s %s, which does nothing: %s\n",
-                     kind, name, reason);
+    Com_PrintWarning(CON_CHANNEL_SCRIPT, "OpenCJ mapper API: a map script %s %s, which does nothing: %s%s\n",
+                     kind, name, reason, CallerFileSuffix().c_str());
 }
 
 void CallOriginalFunction(const char *name)
@@ -927,6 +961,32 @@ gentity_t *G_TempEntity(const vec3_t origin, int event);
 int G_SoundAliasIndex(const char *name);
 }
 
+// A sound alias the server has not loaded. If players' games lack it too, they print
+// "Missing soundalias" every time it plays (every frame for a loop sound). The server
+// does not load the localized stock fastfile that holds most stock aliases, so this is
+// only a candidate: the add-map check turns opencj_report_missing_sounds on and drops
+// the aliases that fastfile has. Logged once per alias and map load.
+void CheckMapSoundAlias(const char *alias)
+{
+    cvar_t *report = Cvar_FindVar("opencj_report_missing_sounds");
+    if (report == NULL || !report->boolean)
+    {
+        return;
+    }
+    if (alias == NULL || alias[0] == '\0' || !DB_IsXAssetDefault(ASSET_TYPE_SOUND, alias))
+    {
+        return;
+    }
+    std::string key = std::string("sound|") + CanonicalPath(alias);
+    if (!loggedRefusals.insert(key).second)
+    {
+        return;
+    }
+    Com_PrintWarning(CON_CHANNEL_SCRIPT,
+                     "OpenCJ mapper API: a map script plays the sound alias %s, which the server has not loaded%s\n",
+                     alias, CallerFileSuffix().c_str());
+}
+
 const int AMBIENT_CONFIGSTRING = 821;
 const char MUSIC_PLAY_COMMAND = 'o';
 const char MUSIC_STOP_COMMAND = 'p';
@@ -969,6 +1029,7 @@ int FadeMilliseconds(int parameter)
 
 void MapMusicPlay()
 {
+    CheckMapSoundAlias(Scr_GetString(0));
     const char *command = va("%c %s 1", MUSIC_PLAY_COMMAND, Scr_GetString(0));
     for (int slot = 0; slot < AudioSlotCount(); slot++)
     {
@@ -1010,6 +1071,7 @@ void SendAmbientTrackToAll()
 void MapAmbientPlay()
 {
     const char *alias = Scr_GetString(0);
+    CheckMapSoundAlias(alias);
     int fadeEnd = level.time + FadeMilliseconds(1);
     if (alias[0] == '\0')
     {
@@ -1042,6 +1104,7 @@ void PlayMapSoundEvent(scr_entref_t entity, int soundEvent, const char *name)
         return;
     }
     gentity_t *source = &g_entities[entity.entnum];
+    CheckMapSoundAlias(Scr_GetString(0));
     int soundIndex = G_SoundAliasIndex(Scr_GetString(0));
     gentity_t *event = G_TempEntity(source->r.currentOrigin, soundEvent);
     event->r.svFlags |= BROADCAST_ENTITY_FLAG;
@@ -1108,6 +1171,7 @@ void OpenCJ_ShakeScreenForPlayer(scr_entref_t entity)
 
 void MapPlayLoopSound(scr_entref_t entity)
 {
+    CheckMapSoundAlias(Scr_GetString(0));
     CallOriginalMethod("playloopsound", entity);
     if (entity.classnum == 0 && entity.entnum < (unsigned int)MAP_SOUND_ENTITY_LIMIT)
     {
@@ -1153,6 +1217,7 @@ void MapPlayLocalSound(scr_entref_t entity)
         CallOriginalMethod("playlocalsound", entity);
         return;
     }
+    CheckMapSoundAlias(Scr_GetString(0));
     if (mapSoundsOff[slot])
     {
         return;
@@ -1164,6 +1229,7 @@ void MapPlayLocalSound(scr_entref_t entity)
 
 void MapPlaySoundToPlayer(scr_entref_t entity)
 {
+    CheckMapSoundAlias(Scr_GetString(0));
     gentity_t *listener = Scr_GetEntity(1);
     if (listener != NULL && listener->s.number >= 0 && listener->s.number < (int)MAP_MOVEMENT_PLAYER_LIMIT &&
         mapSoundsOff[listener->s.number])
@@ -1369,6 +1435,7 @@ void OpenCJ_PlayMapMusicForPlayer(scr_entref_t entity)
         Scr_ObjectError("not a player");
         return;
     }
+    CheckMapSoundAlias(Scr_GetString(0));
     if (mapMusicOff[slot])
     {
         return;
@@ -1439,6 +1506,7 @@ void OpenCJ_MapApi_BeginLoad(void)
     loadedScriptClasses.clear();
     loggedRefusals.clear();
     codeRanges.clear();
+    compilingFiles.clear();
     mapDvarStore.clear();
     for (unsigned int slot = 0; slot < MAP_MOVEMENT_PLAYER_LIMIT; slot++)
     {
@@ -1464,6 +1532,9 @@ void OpenCJ_MapApi_BeginLoad(void)
 
 void OpenCJ_MapApi_AddBuiltins(void)
 {
+    // Set at start-up by the add-map check only (see CheckMapSoundAlias).
+    Cvar_RegisterBool("opencj_report_missing_sounds", qfalse, CVAR_INIT,
+                      "Log sound aliases map scripts play that the server has not loaded (add-map check)");
     Scr_AddFunction("getmapdvar", OpenCJ_GetMapDvar, qfalse);
     Scr_AddFunction("hasjoinpassword", OpenCJ_HasJoinPassword, qfalse);
     Scr_AddMethod("setmapmovementallowed", OpenCJ_SetMapMovementAllowed, qfalse);
@@ -1623,6 +1694,7 @@ int OpenCJ_MapApi_EnterScript(opencjScriptClass_t scriptClass, qboolean fromStoc
     }
     currentScriptClass = scriptClass;
     currentScriptFromStock = (fromStockFastfile != qfalse);
+    compilingFiles.push_back(CompilingFileName());
 
     // The compiler caches each built-in lookup by name for the whole load. Without
     // clearing it, a map script would reuse OpenCJ's lookup of a refused built-in
@@ -1645,6 +1717,10 @@ void OpenCJ_MapApi_LeaveScript(int previousContext)
     // emitted before the scripts it references are loaded.
     currentScriptClass = (opencjScriptClass_t)(previousContext & ~SCRIPT_CONTEXT_STOCK_FLAG);
     currentScriptFromStock = (previousContext & SCRIPT_CONTEXT_STOCK_FLAG) != 0;
+    if (!compilingFiles.empty())
+    {
+        compilingFiles.pop_back();
+    }
     MarkCodeStart(currentScriptClass);
 }
 
