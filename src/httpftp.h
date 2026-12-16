@@ -60,6 +60,7 @@ typedef struct
 	#ifndef NO_TLS
 		struct tlsstate_s *tls;
 	#endif
+	int redirectCount; // OpenCJ: redirects followed so far (HTTP_MAX_REDIRECTS)
 }ftRequest_t;
 
 

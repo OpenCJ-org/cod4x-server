@@ -51,6 +51,11 @@ static int ca_loaded;
 
 #define TCP_TIMEOUT 12
 #define INITIAL_BUFFERLEN 1024
+// OpenCJ: limits for what a remote HTTP server can make the engine do. The
+// response cap is the size the Content-Length check already allowed; it now
+// also covers chunked responses, which could grow the buffer without end.
+#define HTTP_MAX_RESPONSE_BYTES (640 * 1024 * 1024)
+#define HTTP_MAX_REDIRECTS 3
 
 #define HTTP_CLIENTNAME "CoD4X HTTP Client"
 
@@ -363,7 +368,19 @@ static int FT_ReceiveData(ftRequest_t* request)
 	/* In case our buffer is already too small enlarge it */
 	if (request->recvmsg.cursize == request->recvmsg.maxsize)
 	{
+		// OpenCJ: a response may not grow past HTTP_MAX_RESPONSE_BYTES.
+		if(request->recvmsg.maxsize >= HTTP_MAX_RESPONSE_BYTES)
+		{
+			Com_Printf(CON_CHANNEL_FILEDL,"HTTP response is larger than %d bytes; giving up\n", HTTP_MAX_RESPONSE_BYTES);
+			NET_TcpCloseSocket(request->socket);
+			request->socket = -1;
+			return -2;
+		}
 		newsize = 2 * request->recvmsg.maxsize;
+		if(newsize > HTTP_MAX_RESPONSE_BYTES)
+		{
+			newsize = HTTP_MAX_RESPONSE_BYTES;
+		}
 		if(request->finallen > 0 && newsize > request->finallen)
 		{
 			newsize = request->finallen;
@@ -648,8 +665,11 @@ static qboolean HTTPSplitURL(const char* url, char* address, int lenaddress, cha
 static int HTTP_ProcessChunkedEncoding(ftRequest_t* request, qboolean connectionClosed)
 {
 	char line[1024];
-	int chunksize, writeoffset;
+	unsigned long chunksize;
+	int writeoffset;
+	int bytesLeft;
 	char *s;
+	char *sizeEnd;
 	char r, n;
 	MSG_BeginReading(&request->recvmsg);
   request->recvmsg.readcount += request->headerLength;
@@ -667,7 +687,18 @@ static int HTTP_ProcessChunkedEncoding(ftRequest_t* request, qboolean connection
 			return 0;
 		}
 
-		chunksize = strtol(line, NULL, 16);
+		// OpenCJ: read the size unsigned, refuse text that is not a size, and
+		// compare it with the bytes left without adding to it.
+		chunksize = strtoul(line, &sizeEnd, 16);
+		if(sizeEnd == line)
+		{
+			return -1;
+		}
+		if(chunksize > (unsigned long)(HTTP_MAX_RESPONSE_BYTES - request->currentChunkLength))
+		{
+			Com_Printf(CON_CHANNEL_FILEDL,"HTTP chunked response is larger than %d bytes; giving up\n", HTTP_MAX_RESPONSE_BYTES);
+			return -1;
+		}
 		if(chunksize == 0)
 		{
 			request->contentLength = request->currentChunkLength;
@@ -679,11 +710,9 @@ static int HTTP_ProcessChunkedEncoding(ftRequest_t* request, qboolean connection
 			return 1;
 		}
 
-		if(chunksize < 1)
-		{
-			return -1;
-		}
-		if(request->recvmsg.cursize - request->recvmsg.readcount >= chunksize +2)
+		bytesLeft = request->recvmsg.cursize - request->recvmsg.readcount;
+		// The chunk's data and the line break after it must both have arrived.
+		if(bytesLeft >= 2 && (unsigned long)(bytesLeft - 2) >= chunksize)
 		{
 			writeoffset = request->headerLength + request->currentChunkLength;
 			memmove(request->recvmsg.data + writeoffset, request->recvmsg.data + request->recvmsg.readcount, chunksize);
@@ -916,6 +945,18 @@ int HTTP_SendReceiveData(ftRequest_t* request)
 			{
 				if(strlen(line +9) > 8)
 				{
+					// OpenCJ: follow at most HTTP_MAX_REDIRECTS redirects, and
+					// never from https to http.
+					qboolean wasTLS = qfalse;
+#ifndef NO_TLS
+					wasTLS = request->tls != NULL;
+#endif
+					if(request->redirectCount >= HTTP_MAX_REDIRECTS)
+					{
+						Com_Printf(CON_CHANNEL_FILEDL,"HTTP request was redirected more than %d times; giving up\n", HTTP_MAX_REDIRECTS);
+						return -1;
+					}
+					request->redirectCount++;
 					/* We have to make it new... */
 					FT_ResetRequest( request );
 					/* Remove "Location:" */
@@ -927,6 +968,12 @@ int HTTP_SendReceiveData(ftRequest_t* request)
 
 					if(strlen(request->address) < 2)
 						return -1;
+
+					if(wasTLS && !tls)
+					{
+						Com_Printf(CON_CHANNEL_FILEDL,"Refused a redirect from https to http://%s%s\n", request->address, request->url);
+						return -1;
+					}
 
 					if(tls)
 					{
@@ -966,11 +1013,14 @@ int HTTP_SendReceiveData(ftRequest_t* request)
 
 		if(request->contentLengthArrived)
 		{
-			request->finallen = request->contentLength + request->headerLength;
-			if(request->finallen > 1024*1024*640)
+			// OpenCJ: refuse a response over the limit. Checking before the
+			// sum below keeps it in range.
+			if(request->contentLength > HTTP_MAX_RESPONSE_BYTES - request->headerLength)
 			{
-				request->finallen = request->headerLength;
+				Com_Printf(CON_CHANNEL_FILEDL,"HTTP response is larger than %d bytes; giving up\n", HTTP_MAX_RESPONSE_BYTES);
+				return -1;
 			}
+			request->finallen = request->contentLength + request->headerLength;
 		}
 
 	}
