@@ -1607,8 +1607,9 @@ void OpenCJ_MapApi_CheckEngineFields(void)
         return;
     }
     // Map editor keys arrive after the scripts are compiled, so they are shared by
-    // name pattern (script_*) and by the shared-field list. Report any other key:
-    // OpenCJ's scripts would read it under a private name and never see it.
+    // name pattern (script_*) and by the shared-field list. List any other key for
+    // developers: OpenCJ's scripts would read it under a private name and never see
+    // it. The list is the same on every map, so it is not a warning.
     int length;
     for (const char *entry = gScrVarPub.fieldBuffer; *entry != '\0'; entry += length + 3)
     {
@@ -1625,9 +1626,9 @@ void OpenCJ_MapApi_CheckEngineFields(void)
         {
             continue;
         }
-        Com_PrintWarning(CON_CHANNEL_SCRIPT,
-                         "OpenCJ mapper API: map entity key %s is not shared with OpenCJ's scripts\n",
-                         entry);
+        Com_DPrintf(CON_CHANNEL_SCRIPT,
+                    "OpenCJ mapper API: map entity key %s is not shared with OpenCJ's scripts\n",
+                    entry);
     }
 }
 
