@@ -19,6 +19,7 @@
 ===========================================================================
 */
 
+#include "opencj_mapapi.hpp" // OpenCJ
 #include "q_shared.h"
 #include "scr_vm.h"
 #include "scr_vm_functions.h"
@@ -769,6 +770,19 @@ void __cdecl GScr_LoadScripts(void)
 
     Scr_BeginLoadScripts();
     Scr_InitFunctions();
+    OpenCJ_MapApi_BeginLoad(); // OpenCJ
+
+    // Begin OpenCJ: register the engine's class fields before compiling (moved up
+    // from after the level script), so the mapper API can tell the engine's fields
+    // from OpenCJ's own while compiling OpenCJ's scripts. They only add class map
+    // entries. The map editor keys (GScr_AddFieldsForRadiant) stay below: they are
+    // read into the compiler's temporary memory.
+    for (i = 0; i < 4; ++i)
+        Scr_SetClassMap(i);
+
+    GScr_AddFieldsForEntity();
+    GScr_AddFieldsForHudElems();
+    // End OpenCJ
     OpenCJ_ResetScriptStandIns(); // OpenCJ
     OpenCJ_CompileSharedStandIn(); // OpenCJ
 
@@ -786,13 +800,9 @@ void __cdecl GScr_LoadScripts(void)
     // OpenCJ: every script is compiled now; link calls into missing files.
     OpenCJ_CompileScriptStandIns();
 
-    for (i = 0; i < 4; ++i)
-        Scr_SetClassMap(i);
-
-    GScr_AddFieldsForEntity();
 //    GScr_AddFieldsForClient(); Already called by GScr_AddFieldsForEntity() and dup call makes assert fail
-    GScr_AddFieldsForHudElems();
     GScr_AddFieldsForRadiant();
+    OpenCJ_MapApi_CheckEngineFields(); // OpenCJ
     Scr_EndLoadScripts();
 }
 
@@ -814,6 +824,9 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
     unsigned int object;
 
     int i;
+    opencjScriptClass_t scriptClass;         // OpenCJ
+    qboolean scriptFromStock;                // OpenCJ
+    int previousScriptContext;               // OpenCJ
     static unsigned int callScriptStackPtr = 0;
     static char callScriptStackNames[MAX_QPATH * (MAX_CALLSCRIPTSTACKDEPTH + 1)];
 
@@ -836,6 +849,14 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
 
     if (FindVariable(gScrCompilePub.loadedscripts, handle))
     {
+        // Begin OpenCJ: a map script may not reach an OpenCJ script that is already loaded
+        if (OpenCJ_MapApi_KnownScript(handle, &scriptClass) && !OpenCJ_MapApi_MayReference(scriptname, scriptClass))
+        {
+            --callScriptStackPtr;
+            SL_RemoveRefToString(handle);
+            return 0;
+        }
+        // End OpenCJ
         --callScriptStackPtr;
 
         SL_RemoveRefToString(handle);
@@ -864,32 +885,24 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
 
         oldSourceBuf = gScrParserPub.sourceBuf;
 
-        /*
-        Try to load our extended scriptfile (gsx) first.
-        This allows to create mod- and mapscripts with our extended functionality
-        while it is still possible to fall back to default script if our extended functionality is not available.
-        */
-
-        // OpenCJ: the shared stand-in for missing functions is generated and
-        // never read from a file, so no map can supply its body.
+        // Begin OpenCJ: mapper API. The extended .gsx is still tried before .gsc, but
+        // OpenCJ's mod folder wins over every other folder, IWD and fastfile, and map
+        // scripts may not load OpenCJ's core scripts (see opencj_mapapi.cpp).
+        // The add-map check's stand-ins are generated, never read from a file, so no
+        // map can supply their bodies; they compile as map scripts.
+        scriptClass = OPENCJ_SCRIPT_MAP;
+        scriptFromStock = qfalse;
         scr_buffer_handle = OpenCJ_AddSharedStandInSource(handle, filepath, sizeof(filepath));
         if (!scr_buffer_handle)
         {
-            Com_sprintf(filepath, sizeof(filepath), "%s.gsx", SL_ConvertToString(handle));
-            scr_buffer_handle = Scr_AddSourceBuffer(SL_ConvertToString(handle), filepath, TempMalloc(0), 1);
-        }
-        if (!scr_buffer_handle)
-        {
-            /*
-        If no extended script was found just load traditional script (gsc)
-        */
-            Com_sprintf(filepath, sizeof(filepath), "%s.gsc", SL_ConvertToString(handle));
-            scr_buffer_handle = Scr_AddSourceBuffer(SL_ConvertToString(handle), filepath, TempMalloc(0), 1);
+            scr_buffer_handle = OpenCJ_MapApi_ReadScript(SL_ConvertToString(handle), filepath, sizeof(filepath), &scriptClass, &scriptFromStock);
         }
 
         if (!scr_buffer_handle)
         {
             // OpenCJ: generated source when this load compiles a stand-in.
+            scriptClass = OPENCJ_SCRIPT_MAP;
+            scriptFromStock = qfalse;
             scr_buffer_handle = OpenCJ_AddScriptStandInSource(handle, filepath);
         }
 
@@ -906,6 +919,13 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
             }
             return 0;
         }
+        if (!OpenCJ_MapApi_MayReference(SL_ConvertToString(handle), scriptClass))
+        {
+            --callScriptStackPtr;
+            return 0;
+        }
+        OpenCJ_MapApi_RememberScript(handle, scriptClass);
+        // End OpenCJ
 		
         OpenCJ_RecordScriptCodeStart(filepath); // OpenCJ: which script made a call
 		Scr_ScriptPreCompile( scr_buffer_handle, filepath );
@@ -918,11 +938,13 @@ __cdecl unsigned int Scr_LoadScriptInternal(const char *scriptname, PrecacheEntr
         gScrParserPub.scriptfilename = filepath;
         gScrCompilePub.in_ptr = "+";
         gScrCompilePub.parseBuf = scr_buffer_handle;
+        previousScriptContext = OpenCJ_MapApi_EnterScript(scriptClass, scriptFromStock); // OpenCJ
         ScriptParse(&result, 0);
 
         object = SGetObjectA(GetVariable(gScrCompilePub.scriptsPos, handle));
 
         ScriptCompile(result, object, variable, precache, entriesCount);
+        OpenCJ_MapApi_LeaveScript(previousScriptContext); // OpenCJ
 
         gScrParserPub.scriptfilename = oldFilename;
         gScrParserPub.sourceBuf = oldSourceBuf;

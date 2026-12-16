@@ -1,3 +1,5 @@
+#include "opencj_mapapi.hpp" // OpenCJ
+extern "C" long FS_OpenCJ_FOpenFileReadModFolder(const char *filename, fileHandle_t *file); // OpenCJ
 #include "q_shared.h"
 #include "scr_vm.h"
 #include "cscr_parser.h"
@@ -408,9 +410,42 @@ char *__cdecl Scr_ReadFile_LoadObj(const char *filename, const char *extFilename
 
 
 
+// Begin OpenCJ: mapper API. Reads a script from OpenCJ's mod folder only.
+static char *__cdecl Scr_ReadFile_OpenCJModFolder(const char *extFilename, const char *codePos, bool archive)
+{
+  int len;
+  fileHandle_t f;
+  char *sourceBuf;
+
+  len = FS_OpenCJ_FOpenFileReadModFolder(extFilename, &f);
+  if ( len >= 0 && f )
+  {
+    sourceBuf = (char*)Hunk_AllocateTempMemoryHigh(len + 1);
+    FS_Read(sourceBuf, len, f);
+    sourceBuf[len] = 0;
+    FS_FCloseFile(f);
+    Scr_AddSourceBufferInternal(extFilename, codePos, sourceBuf, len, 1, archive);
+    return sourceBuf;
+  }
+  Scr_AddSourceBufferInternal(extFilename, codePos, 0, -1, 1, archive);
+  return NULL;
+}
+// End OpenCJ
+
 char *__cdecl Scr_ReadFile(const char *filename, const char *extFilename, const char *codePos, bool archive)
 {
   int file;
+
+  // Begin OpenCJ: mapper API lookup scope (see opencj_mapapi.cpp)
+  if ( opencj_scriptLookup == OPENCJ_SCRIPT_LOOKUP_MOD_FOLDER )
+  {
+    return Scr_ReadFile_OpenCJModFolder(extFilename, codePos, archive);
+  }
+  if ( opencj_scriptLookup == OPENCJ_SCRIPT_LOOKUP_STOCK_FASTFILE )
+  {
+    return Scr_ReadFile_FastFile(filename, extFilename, codePos, archive);
+  }
+  // End OpenCJ
 
 //  if ( fs_gameDirVar && fs_gameDirVar->string[0])
   {

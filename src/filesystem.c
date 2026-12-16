@@ -1461,6 +1461,56 @@ long FS_FOpenFileReadForThread(const char *filename, fileHandle_t *file, int fsT
 	return -1;
 }
 
+// Begin OpenCJ: mapper API. Opens a file only from the fs_game folder (its loose
+// files and its IWDs), mirroring FS_FOpenFileReadForThread, so OpenCJ's own scripts
+// are read without consulting a map's folder, IWDs or fastfiles.
+long FS_OpenCJ_FOpenFileReadModFolder(const char *filename, fileHandle_t *file)
+{
+	searchpath_t *search;
+	long len;
+	const char *gameName;
+
+	if (fs_gameDirVar == NULL || fs_gameDirVar->string[0] == '\0')
+	{
+		*file = 0;
+		return -1;
+	}
+
+	Sys_EnterCriticalSection(CRITSECT_FILESYSTEM);
+
+	if(!FS_Initialized())
+		Com_Error(ERR_FATAL, "Filesystem call made without initialization");
+
+	for(search = fs_searchpaths; search; search = search->next)
+	{
+		gameName = NULL;
+		if (search->dir != NULL)
+		{
+			gameName = search->dir->gamedir;
+		}
+		else if (search->pack != NULL)
+		{
+			gameName = search->pack->pakGamename;
+		}
+		if (gameName == NULL || Q_stricmp(gameName, fs_gameDirVar->string) != 0)
+		{
+			continue;
+		}
+
+		len = FS_FOpenFileReadDir(filename, search, file, 0, qfalse, 0);
+		if(len >= 0 && *file)
+		{
+			Sys_LeaveCriticalSection(CRITSECT_FILESYSTEM);
+			return len;
+		}
+	}
+
+	Sys_LeaveCriticalSection(CRITSECT_FILESYSTEM);
+	*file = 0;
+	return -1;
+}
+// End OpenCJ
+
 /* OpenCJ: whether the copy of filename that FS_FOpenFileRead would open lies
    in the fs_game folder, loose or in one of its IWDs. qfalse when no search
    path holds the file, for example a script that exists only in a fastfile. */

@@ -21,6 +21,7 @@
 */
 
 
+#include "opencj_mapapi.hpp"
 #include "q_shared.h"
 #include "bg_public.h"
 #include "qcommon_io.h"
@@ -763,7 +764,7 @@ static void SV_AddEntitiesVisibleFromPoint( float *origin, int clientNum, snapsh
 		{
 		  if ( ent->r.svFlags & 1 || (1 << (clientNum & 31)) & ent->r.clientMask[clientNum >> 5] )
 		  {
-		    continue;
+			continue;
 		  }
 
 		}else{
@@ -971,6 +972,12 @@ static void SV_BuildClientSnapshot( client_t *client ) {
             aent = &svs.cachedSnapshotEntities[(cachedSnap->first_entity + entityNumbers.snapshotEntities[i]) % maxCachedSnapshotEntities];
 
 			*entState = aent->s;
+// Begin OpenCJ: map sounds and one-player shakes
+			if (OpenCJ_MapApi_HideSnapshotEntity(clientNum, entState))
+			{
+				continue;
+			}
+// End OpenCJ
 
             if ( entState->lerp.pos.trTime )
 			{
@@ -1028,6 +1035,12 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 		ent = SV_GentityNum( entityNumbers.snapshotEntities[i] );
 		entState = &svs.snapshotEntities[svs.nextSnapshotEntities % svs.numSnapshotEntities];
 		*entState = ent->s;
+// Begin OpenCJ: map sounds and one-player shakes
+		if (OpenCJ_MapApi_HideSnapshotEntity(clientNum, entState))
+		{
+			continue;
+		}
+// End OpenCJ
 		svs.nextSnapshotEntities++;
 		// this should never hit, map should always be restarted first in SV_Frame
 		if ( svs.nextSnapshotEntities >= 0x7FFFFFFE ) {

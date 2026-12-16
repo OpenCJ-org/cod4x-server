@@ -3295,6 +3295,25 @@ XAssetEntryPoolEntry *__cdecl DB_FindXAssetEntry(XAssetType type, const char *na
   return NULL;
 }
 
+// Begin OpenCJ: mapper API. Name of the fastfile zone a rawfile was loaded from,
+// or NULL when no zone has it, so stock game-mode scripts can be taken from CoD4's
+// own fastfiles only.
+extern "C" const char *DB_OpenCJ_RawFileZoneName(const char *name)
+{
+  const char *zoneName = NULL;
+  XAssetEntryPoolEntry *pooled;
+
+  Sys_EnterCriticalSection(CRITSECT_DBHASH);
+  pooled = DB_FindXAssetEntry(ASSET_TYPE_RAWFILE, name);
+  if ( pooled != NULL )
+  {
+    zoneName = g_zones[pooled->entry.zoneIndex].zoneinfo.name;
+  }
+  Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+  return zoneName;
+}
+// End OpenCJ
+
 bool __cdecl DB_GetInitializing()
 {
   return g_initializing;

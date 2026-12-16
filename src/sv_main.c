@@ -321,7 +321,7 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
 {
   int v4;
   int i;
-//  int j;
+  int j;
   int index;
   char string[64];
 
@@ -341,6 +341,13 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
 
     }
 
+    // Begin OpenCJ: sv_debugReliableCmds prints each reliable command a client gets.
+    if ( sv_debugReliableCmds->boolean )
+    {
+        Com_PrintNoRedirect(CON_CHANNEL_SERVER, "reliable %i -> %i: %s\n", client->reliableSequence + 1,
+                            (int)(client - svs.clients), cmd);
+    }
+    // End OpenCJ
     v4 = sub_530FC0(client, cmd);
 
     if ( v4 < 0 )
@@ -358,14 +365,16 @@ void __cdecl SV_AddServerCommand(client_t *client, int type, const char *cmd)
     if ( client->reliableSequence - client->reliableAcknowledge == (MAX_RELIABLE_COMMANDS + 1) )
     {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"Client: %i lost reliable commands\n", client - svs.clients);
-#if 0
+    // OpenCJ: the pending commands, with sv_debugReliableCmds.
+    if ( sv_debugReliableCmds->boolean )
+    {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"===== pending server commands =====\n");
         for ( j = client->reliableAcknowledge + 1; j <= client->reliableSequence; ++j )
     {
         Com_PrintNoRedirect(CON_CHANNEL_SERVER,"cmd %5d: %8d: %s\n", j, client->reliableCommands[j & (MAX_RELIABLE_COMMANDS - 1)].cmdTime, &client->reliableCommands[j & (MAX_RELIABLE_COMMANDS - 1)].command);
     }
     Com_PrintNoRedirect(CON_CHANNEL_SERVER,"cmd %5d: %8d: %s\n", j, svs.time, cmd);
-#endif
+    }
 
     NET_OutOfBandPrint( NS_SERVER, &client->netchan.remoteAddress, "disconnect" );
     SV_DelayDropClient(client, "EXE_SERVERCOMMANDOVERFLOW");
@@ -3663,6 +3672,130 @@ void SV_LoadLevel(const char* levelname)
 }
 
 
+// Begin OpenCJ: load a new map only after players have the commands sent before it
+/*
+The longest a map change waits for players to confirm the commands sent before it.
+Players normally confirm within one round trip. A player whose connection is worse
+than this sees a short "Connection interrupted" instead of holding everyone up.
+*/
+#define MAP_CHANGE_ACKNOWLEDGE_WAIT_MSEC 1000
+
+typedef struct
+{
+    qboolean isPending;
+    char mapname[MAX_QPATH];
+    unsigned int requestedMsec;
+    // Each player's newest reliable command when the map change was requested.
+    int reliableSequenceAtRequest[MAX_CLIENTS];
+} postponedMapChange_t;
+
+static postponedMapChange_t postponedMapChange;
+
+/*
+Whether the player in slot clientIndex has confirmed all reliable commands that were
+sent before the latest map change was requested. Bots and players still connecting
+(they get the next map's game state anyway) count as confirmed.
+*/
+static qboolean SV_PlayerHasCommandsBeforeMapChange( int clientIndex, const client_t *client )
+{
+    if ( client->state < CS_PRIMED || client->netchan.remoteAddress.type == NA_BOT )
+    {
+        return qtrue;
+    }
+    return client->reliableAcknowledge >= postponedMapChange.reliableSequenceAtRequest[clientIndex];
+}
+
+// Whether every player has confirmed the commands sent before the map change.
+static qboolean SV_PlayersHaveCommandsBeforeMapChange( void )
+{
+    int clientIndex;
+
+    for ( clientIndex = 0; clientIndex < sv_maxclients->integer && clientIndex < MAX_CLIENTS; clientIndex++ )
+    {
+        if ( !SV_PlayerHasCommandsBeforeMapChange( clientIndex, &svs.clients[clientIndex] ) )
+        {
+            return qfalse;
+        }
+    }
+    return qtrue;
+}
+
+/*
+Decides whether loading mapname must wait. Returns qtrue when the map change is
+remembered for SV_StartPostponedMapChange, qfalse when the caller should load the map
+now. A new request replaces one that is still waiting.
+
+Why it waits: when loading starts, SV_SpawnServer sends each player the map change
+command together with every reliable command the player has not confirmed yet. The
+client runs the map change command as soon as it reads it and leaves the old map, but
+applies the other commands one frame later, which is then after the next map's game
+state. An old system info update applied there (OpenCJ's loading screen texts change it
+just before a map change) brings back the old map's server id, and the server then
+ignores every message from that player. A message that large also needs several
+packets, and the server sends no more packets until the map has loaded, so the player
+sees "Connection interrupted" meanwhile. Once the commands are confirmed, the map change
+command travels alone in one small packet.
+*/
+static qboolean SV_PostponeMapChangeForPlayers( const char *mapname )
+{
+    int clientIndex;
+
+    postponedMapChange.isPending = qfalse;
+    if ( !com_sv_running->boolean )
+    {
+        return qfalse;
+    }
+    for ( clientIndex = 0; clientIndex < sv_maxclients->integer && clientIndex < MAX_CLIENTS; clientIndex++ )
+    {
+        postponedMapChange.reliableSequenceAtRequest[clientIndex] = svs.clients[clientIndex].reliableSequence;
+    }
+    if ( SV_PlayersHaveCommandsBeforeMapChange() )
+    {
+        return qfalse;
+    }
+    Q_strncpyz( postponedMapChange.mapname, mapname, sizeof( postponedMapChange.mapname ) );
+    postponedMapChange.requestedMsec = Sys_Milliseconds();
+    postponedMapChange.isPending = qtrue;
+    Com_DPrintf( CON_CHANNEL_SERVER, "Map change to %s waits for players to confirm earlier commands\n", mapname );
+    return qtrue;
+}
+
+// Forgets a waiting map change, for example when the current map restarts instead.
+static void SV_CancelPostponedMapChange( void )
+{
+    postponedMapChange.isPending = qfalse;
+}
+
+/*
+Loads a waiting map once every player has confirmed the commands sent before it, or
+once MAP_CHANGE_ACKNOWLEDGE_WAIT_MSEC has passed. Called between server frames, where
+a map command from the command buffer would also run. Returns qtrue when it loaded the
+map.
+*/
+static qboolean SV_StartPostponedMapChange( void )
+{
+    char mapname[MAX_QPATH];
+    int waitedMsec;
+
+    if ( !postponedMapChange.isPending )
+    {
+        return qfalse;
+    }
+    // Unsigned subtraction stays correct when the millisecond counter wraps.
+    waitedMsec = (int)( Sys_Milliseconds() - postponedMapChange.requestedMsec );
+    if ( waitedMsec < MAP_CHANGE_ACKNOWLEDGE_WAIT_MSEC && !SV_PlayersHaveCommandsBeforeMapChange() )
+    {
+        return qfalse;
+    }
+    postponedMapChange.isPending = qfalse;
+    Q_strncpyz( mapname, postponedMapChange.mapname, sizeof( mapname ) );
+    Com_DPrintf( CON_CHANNEL_SERVER, "Map change to %s after waiting %i msec\n", mapname, waitedMsec );
+    SV_LoadLevel( mapname );
+    return qtrue;
+}
+// End OpenCJ
+
+
 /*
 ==================
 SV_Map
@@ -3704,7 +3837,11 @@ qboolean SV_Map( const char *levelname ) {
     }
 //	Cbuf_ExecuteBuffer(0, 0, "selectStringTableEntryInDvar mp/didyouknow.csv 0 didyouknow");
 
-    SV_LoadLevel(mapname);
+    // OpenCJ: see SV_PostponeMapChangeForPlayers.
+    if ( !SV_PostponeMapChangeForPlayers( mapname ) )
+    {
+        SV_LoadLevel( mapname );
+    }
     return qtrue;
 }
 
@@ -3769,6 +3906,8 @@ void SV_MapRestart( qboolean fastRestart ){
 
     int i;
     client_t    *client;
+
+    SV_CancelPostponedMapChange(); // OpenCJ
 
     // make sure server is running
     if ( !com_sv_running->boolean ) {
@@ -4254,6 +4393,12 @@ __optimize3 __regparm1 qboolean SV_Frame( unsigned int usec ) {
 
     if ( !com_sv_running->boolean ) {
         Sys_SleepUSec(20000);
+        return qtrue;
+    }
+
+    // OpenCJ: a waiting map change starts at the point of the frame loop where a map
+    // command from the command buffer runs.
+    if ( SV_StartPostponedMapChange() ) {
         return qtrue;
     }
 
@@ -4892,6 +5037,14 @@ void SV_SpawnServer(const char *mapname)
             }
 
             if ( cl->state < CS_PRIMED )
+            {
+                continue;
+            }
+            // OpenCJ: a player who did not confirm the earlier commands within
+            // MAP_CHANGE_ACKNOWLEDGE_WAIT_MSEC would get them together with this command
+            // and apply them on the next map (see SV_PostponeMapChangeForPlayers). Without
+            // it the player keeps the old map until the next map's game state arrives.
+            if ( !SV_PlayerHasCommandsBeforeMapChange( i, cl ) )
             {
                 continue;
             }
