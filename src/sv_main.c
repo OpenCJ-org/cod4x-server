@@ -2123,7 +2123,10 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
         int messagelen = MSG_ReadLong(msg);
         if(messagelen >= sizeof(databuf))
         {
-            Com_PrintError(CON_CHANNEL_SERVER,"Oversizemessage from masterserver\n");
+            if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+            {
+                Com_PrintError(CON_CHANNEL_SERVER,"Oversizemessage from masterserver\n");
+            }
             return;
         }
         MSG_ReadData(msg, databuf, messagelen);
@@ -2144,16 +2147,28 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
                 {
                     Com_DPrintf(CON_CHANNEL_SERVER,"Server is registered on the masterserver\n");
                 }else if(ic == 0){
-                    Com_PrintError(CON_CHANNEL_SERVER,"Failure registering server on masterserver. Errorcode: 0x%x\n", MSG_ReadLong(&singlemsg));
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                    {
+                        Com_PrintError(CON_CHANNEL_SERVER,"Failure registering server on masterserver. Errorcode: 0x%x\n", MSG_ReadLong(&singlemsg));
+                    }
                 }else if(ic == 2){
-                    Com_PrintError(CON_CHANNEL_SERVER,"Failure registering server on masterserver. Server address is banned: %s\n", MSG_ReadString(&singlemsg, stringline, sizeof(stringline)));
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                    {
+                        Com_PrintError(CON_CHANNEL_SERVER,"Failure registering server on masterserver. Server address is banned: %.80s\n", OpenCJ_CleanMasterReplyText(MSG_ReadString(&singlemsg, stringline, sizeof(stringline))));
+                    }
                 }else if(ic == 3){
-                    Com_Printf(CON_CHANNEL_SERVER,"Masterserver needs token to complete registration\n");
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                    {
+                        Com_Printf(CON_CHANNEL_SERVER,"Masterserver needs token to complete registration\n");
+                    }
                     *needticket = qtrue;
                     MSG_ReadString(&singlemsg, challenge, 65);
                     svs.nextHeartbeatTime = com_uFrameTime + 3000000; //Now but with ticket
                 }else if(ic == 5){
-                    Com_Printf(CON_CHANNEL_SERVER,"Masterserver didn't load token database yet. Try again later\n");
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                    {
+                        Com_Printf(CON_CHANNEL_SERVER,"Masterserver didn't load token database yet. Try again later\n");
+                    }
                     *needticket = qtrue;
                     MSG_ReadString(&singlemsg, challenge, 65);
                     svs.nextHeartbeatTime = com_uFrameTime + 300000000; //try again in 5 minutes
@@ -2161,10 +2176,16 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
                     MSG_ReadString(&singlemsg, newchallenge, 65);
                     if(strcmp(challenge, newchallenge) == 0)
                     {
-                        Com_Printf(CON_CHANNEL_SERVER, "sv_authtoken is invalid! Abandoning master server registration\n");
+                        if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                        {
+                            Com_Printf(CON_CHANNEL_SERVER, "sv_authtoken is invalid! Abandoning master server registration\n");
+                        }
                         svs.nextHeartbeatTime = com_uFrameTime + 3600000000u; //Try again in 1 hour
                     }else{
-                        Com_Printf(CON_CHANNEL_SERVER, "Bad challenge! Retrying...\n");
+                        if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_REGISTRATION))
+                        {
+                            Com_Printf(CON_CHANNEL_SERVER, "Bad challenge! Retrying...\n");
+                        }
                         svs.nextHeartbeatTime = com_uFrameTime + 8000000; //Now but with ticket
                         Q_strncpyz(challenge, newchallenge, 65);
                     }
@@ -2175,23 +2196,32 @@ void SV_HeartBeatMessageLoop(msg_t* msg, qboolean authoritative, qboolean *needt
                 // OpenCJ: a master server may ask the server to restart, and
                 // upstream obeys an authoritative ('*') one. OpenCJ servers
                 // restart only when their operator decides, so the request is
-                // logged and ignored whatever the master server list says.
+                // ignored whatever the master server list says. The log line is
+                // rate-limited and shortened, so a master server cannot flood
+                // the log either.
                 ic = MSG_ReadLong(&singlemsg);
                 if(ic == 1)
                 {
                     MSG_ReadString(&singlemsg, stringline, sizeof(stringline));
-                    Com_Printf(CON_CHANNEL_SERVER,"Ignored a restart request from a master server: %s\n", stringline);
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_RESTART))
+                    {
+                        Com_Printf(CON_CHANNEL_SERVER,"Ignored a restart request from a master server: %.80s\n", OpenCJ_CleanMasterReplyText(stringline));
+                    }
                 }
                 break;
             case 3:
                 // OpenCJ: upstream shows an authoritative master server's
                 // broadcast text to every player. Only OpenCJ decides what
-                // players see, so the text is logged and not shown.
+                // players see, so the text is not shown; the log line is
+                // rate-limited and shortened like the restart request's.
                 ic = MSG_ReadLong(&singlemsg);
                 if(ic == 1)
                 {
                     MSG_ReadString(&singlemsg, stringline, sizeof(stringline));
-                    Com_Printf(CON_CHANNEL_SERVER,"Ignored a broadcast from a master server: %s\n", stringline);
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_BROADCAST))
+                    {
+                        Com_Printf(CON_CHANNEL_SERVER,"Ignored a broadcast from a master server: %.80s\n", OpenCJ_CleanMasterReplyText(stringline));
+                    }
                 }
                 break;
             default:
@@ -2297,17 +2327,29 @@ void SV_SendReceiveHeartbeatTCP(netadr_t* adr, netadr_t* sourceadr, byte* messag
                     MSG_ReadLong(&msg); //MessageID maybe future use but placeholder here
                     SV_HeartBeatMessageLoop(&msg, authoritative, needticket, challenge);
                 }else{
-                    Com_Printf(CON_CHANNEL_SERVER,"Corrupted Masterserver response\n");
+                    if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_CONNECTION))
+                    {
+                        Com_Printf(CON_CHANNEL_SERVER,"Corrupted Masterserver response\n");
+                    }
                 }
             }else{
-                Com_Printf(CON_CHANNEL_SERVER,"Corrupted Masterserver response\n");
+                if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_CONNECTION))
+                {
+                    Com_Printf(CON_CHANNEL_SERVER,"Corrupted Masterserver response\n");
+                }
             }
         }else{
             if(timeout < Sys_Milliseconds())
             {
-                Com_Printf(CON_CHANNEL_SERVER,"Connection to masterserver timeout\n");
+                if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_CONNECTION))
+                {
+                    Com_Printf(CON_CHANNEL_SERVER,"Connection to masterserver timeout\n");
+                }
             }else{
-                Com_Printf(CON_CHANNEL_SERVER,"Invalid or empty response from masterserver\n");
+                if(OpenCJ_AllowMasterReplyLog(MASTER_REPLY_LOG_CONNECTION))
+                {
+                    Com_Printf(CON_CHANNEL_SERVER,"Invalid or empty response from masterserver\n");
+                }
             }
         }
         NET_TcpCloseSocket(socket);

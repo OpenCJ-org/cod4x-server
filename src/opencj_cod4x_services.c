@@ -55,7 +55,13 @@
 /* The engine's limit for one line of an out-of-band packet's text. */
 #define STOCK_CLIENT_MESSAGE_SIZE MAX_STRING_CHARS
 
+/* How often a log line about the same kind of master server reply may appear. */
+#define MASTER_REPLY_LOG_INTERVAL_MSEC (10 * 60 * 1000)
+
 static char acceptedMasterServers[MASTER_SERVERS_BUFFER_SIZE];
+
+static qboolean masterReplyLogged[MASTER_REPLY_LOG_KIND_COUNT];
+static unsigned int masterReplyLogTime[MASTER_REPLY_LOG_KIND_COUNT];
 
 static cvar_t *clientInstallUrl;
 
@@ -322,6 +328,42 @@ const char *OpenCJ_MasterServersDefault(void)
         return acceptedMasterServers;
     }
     return BUILT_IN_MASTER_SERVERS;
+}
+
+qboolean OpenCJ_AllowMasterReplyLog(masterReplyLog_t kind)
+{
+    unsigned int now;
+
+    if(kind < 0 || kind >= MASTER_REPLY_LOG_KIND_COUNT)
+    {
+        return qfalse;
+    }
+
+    /* Heartbeat replies arrive on one worker thread per master server and
+       address family. Two of them can pass this check at the same moment;
+       that only lets a few extra lines through, so no lock is taken. */
+    now = Sys_Milliseconds();
+    if(masterReplyLogged[kind] && now - masterReplyLogTime[kind] < MASTER_REPLY_LOG_INTERVAL_MSEC)
+    {
+        return qfalse;
+    }
+    masterReplyLogged[kind] = qtrue;
+    masterReplyLogTime[kind] = now;
+    return qtrue;
+}
+
+char *OpenCJ_CleanMasterReplyText(char *text)
+{
+    char *character;
+
+    for(character = text; *character; ++character)
+    {
+        if((unsigned char)*character < ' ' || *character == 0x7f)
+        {
+            *character = '?';
+        }
+    }
+    return text;
 }
 
 void OpenCJ_RegisterClientInstallCvars(void)
