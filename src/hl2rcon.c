@@ -228,7 +228,7 @@ qboolean HL2Rcon_SourceRconAuth(netadr_t *from, msg_t *msg, rconUser_t* user){
 
 	loginstring = MSG_ReadStringLine(msg, stringlinebuf, sizeof(stringlinebuf));
 
-	if(strlen( sv_rconPassword->string) < 8 || strcmp (loginstring, sv_rconPassword->string ))
+	if(strlen( sv_rconPassword->string) < RCON_PASSWORD_MIN_CHARS || strcmp (loginstring, sv_rconPassword->string ))
 	{
 		Cmd_TokenizeString(loginstring);
 

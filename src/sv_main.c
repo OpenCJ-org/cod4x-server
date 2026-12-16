@@ -1497,6 +1497,15 @@ Shift down the remaining args
 Redirect all printfs
 ===============
 */
+// OpenCJ: rcon rate limits. The bucket times are in microseconds, like the
+// engine frame time the buckets count with. One address may try 3 times in a
+// row, then once every third of a second; the whole server takes 10 in a row,
+// then 10 a second.
+#define RCON_ADDRESS_BURST 3
+#define RCON_ADDRESS_REFILL_USEC 333333
+#define RCON_SERVER_BURST 10
+#define RCON_SERVER_REFILL_USEC 100000
+
 __optimize3 __regparm2 static void SVC_RemoteCommand( netadr_t *from, msg_t *msg ) {
     // TTimo - scaled down to accumulate, but not overflow anything network wise, print wise etc.
     // (OOB messages are the bottleneck here)
@@ -1507,17 +1516,21 @@ __optimize3 __regparm2 static void SVC_RemoteCommand( netadr_t *from, msg_t *msg
 
     svs.redirectAddress = *from;
 
-    if ( strcmp (SV_Cmd_Argv(1), sv_rconPassword->string )) {
-        //Send only one deny answer out in 100 ms
-        if ( SVC_RateLimit( &querylimit.rconBucket, 1, 100 ) ) {
-            if (printMsg) {
-                Com_Printf(CON_CHANNEL_SERVER, "SVC_RemoteCommand: rate limit exceeded for bad rcon\n" );
-                printMsg = 0;
-            }
-            return;
+    // OpenCJ: every rcon packet passes a per-address and a server-wide limit
+    // before the password is compared; packets over either limit are dropped
+    // unanswered. During a flood the server-wide limit can also hold back the
+    // operator's rcon; the server console and TCP rcon still work then.
+    if ( SVC_RateLimitAddress( from, RCON_ADDRESS_BURST, RCON_ADDRESS_REFILL_USEC ) ||
+         SVC_RateLimit( &querylimit.rconBucket, RCON_SERVER_BURST, RCON_SERVER_REFILL_USEC ) ) {
+        if (printMsg) {
+            Com_Printf(CON_CHANNEL_SERVER, "SVC_RemoteCommand: rate limit exceeded for rcon\n" );
+            printMsg = 0;
         }
-        printMsg = 1;
+        return;
+    }
+    printMsg = 1;
 
+    if ( strcmp (SV_Cmd_Argv(1), sv_rconPassword->string )) {
         Com_Printf (CON_CHANNEL_SERVER,"Bad rcon from %s\n", NET_AdrToString (from) );
         Com_BeginRedirect (sv_outputbuf, SV_OUTPUTBUF_LENGTH, SV_FlushRedirect);
         Com_Printf (CON_CHANNEL_SERVER,"Bad rcon");
@@ -1525,9 +1538,9 @@ __optimize3 __regparm2 static void SVC_RemoteCommand( netadr_t *from, msg_t *msg
         return;
     }
 
-    if ( strlen( sv_rconPassword->string) < 8 ) {
+    if ( strlen( sv_rconPassword->string) < RCON_PASSWORD_MIN_CHARS ) {
         Com_BeginRedirect (sv_outputbuf, SV_OUTPUTBUF_LENGTH, SV_FlushRedirect);
-        Com_Printf (CON_CHANNEL_SERVER,"No rconpassword set on server or password is shorter than 8 characters.\n");
+        Com_Printf (CON_CHANNEL_SERVER,"No rconpassword set on server or password is shorter than %d characters.\n", RCON_PASSWORD_MIN_CHARS);
         Com_EndRedirect ();
         return;
     }

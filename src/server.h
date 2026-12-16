@@ -573,6 +573,9 @@ struct trace_s;
 
 
 extern cvar_t* sv_rconPassword;
+// OpenCJ: UDP and TCP rcon refuse the rcon password while it is shorter than
+// this.
+#define RCON_PASSWORD_MIN_CHARS 16
 extern cvar_t* sv_protocol;
 extern cvar_t* sv_padPackets;
 extern cvar_t* sv_demoCompletedCmd;
