@@ -4029,7 +4029,9 @@ void SV_CheckTimeouts( void ) {
             // using the client id cause the cl->name is empty at this point
             if(cl->needupdate && cl->lastPacketTime + MAX_UPDATETIMEOUT > svs.time)
             {
-                return;
+                // OpenCJ: only this slot waits; the other slots still need
+                // their timeout and zombie checks.
+                continue;
             }
 
             Com_Printf(CON_CHANNEL_SERVER, "Going from CS_ZOMBIE to CS_FREE for client %d\n", i );
