@@ -50,6 +50,7 @@
 #include "xac_helper.h"
 
 #include <stdint.h>
+#include "opencj_cod4x_services.h" // OpenCJ
 #include <stdarg.h>
 #include <string.h>
 
@@ -240,6 +241,14 @@ __optimize3 __regparm1 void SV_DirectConnect( netadr_t *from ) {
 	if(opencj_getAddressBanMessage(from, denied, sizeof(denied))){
 		NET_OutOfBandPrint( NS_SERVER, from, "error\n%s\n", denied);
 		Com_Printf(CON_CHANNEL_SERVER,"Rejecting a connection from an OpenCJ-banned network address: %s\n", NET_AdrToString(from));
+		return;
+	}
+
+	// OpenCJ: upstream relays a stock CoD4 1.7 client (protocol 7 or older) to
+	// CoD4x's update service, which then decides what program the player
+	// installs. Refuse it here and name the installer the operator checked.
+	if ( version <= STOCK_CLIENT_LAST_PROTOCOL ) {
+		OpenCJ_RejectStockClient(from);
 		return;
 	}
 

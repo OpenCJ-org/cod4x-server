@@ -22,6 +22,17 @@ void OpenCJ_LoadMasterServersFromGlobalConfig(void);
    authoritative. */
 const char *OpenCJ_MasterServersDefault(void);
 
+/* The newest network protocol of the stock CoD4 1.7 client; CoD4X clients
+   use a higher one. */
+#define STOCK_CLIENT_LAST_PROTOCOL 7
+
+/* Registers opencj_client_install_url, the address stock clients are shown. */
+void OpenCJ_RegisterClientInstallCvars(void);
+
+/* Refuses a stock CoD4 1.7 client and tells the player where to get the
+   CoD4X client. */
+void OpenCJ_RejectStockClient(netadr_t *from);
+
 #ifdef __cplusplus
 }
 #endif

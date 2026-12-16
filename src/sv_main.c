@@ -3139,6 +3139,7 @@ void SV_InitCvarsOnce(void){
     // OpenCJ: the default comes from the CoD4x global config's master line or a
     // built-in list; a command-line +set still wins.
     sv_masterservers = Cvar_RegisterString("sv_masterservers", OpenCJ_MasterServersDefault(), 0, "Official used masterservers separated by ;");
+    OpenCJ_RegisterClientInstallCvars(); // OpenCJ
 
     sv_g_gametype = Cvar_RegisterString("g_gametype", "war", 0x24, "Current game type");
     sv_mapname = Cvar_RegisterString("mapname", "", CVAR_ROM | CVAR_SERVERINFO, "Current map name");

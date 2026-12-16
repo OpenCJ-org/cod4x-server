@@ -11,7 +11,11 @@
  * message players, and ignores everything else. When the download or the
  * line fails, the built-in list is used. A command-line +set of
  * sv_masterservers still wins over both.
-
+ *
+ * Stock clients: upstream relays a stock CoD4 1.7 client to CoD4x's update
+ * service, which then decides what program the player installs. OpenCJ
+ * refuses such a client instead and names an installer address that the
+ * server operator has checked (opencj_client_install_url).
  */
 
 #include "q_shared.h"
@@ -20,6 +24,7 @@
 #include "cvar.h"
 #include "sys_main.h"
 #include "sys_thread.h"
+#include "netchan.h"
 #include "httpftp.h"
 #include "opencj_cod4x_services.h"
 
@@ -47,7 +52,12 @@
 
 #define MASTER_SERVERS_BUFFER_SIZE ((MASTER_HOST_NAME_MAX_LENGTH + 1) * MAX_ACCEPTED_MASTER_SERVERS)
 
+/* The engine's limit for one line of an out-of-band packet's text. */
+#define STOCK_CLIENT_MESSAGE_SIZE MAX_STRING_CHARS
+
 static char acceptedMasterServers[MASTER_SERVERS_BUFFER_SIZE];
+
+static cvar_t *clientInstallUrl;
 
 static qboolean IsMasterHostNameCharacter(char character)
 {
@@ -312,4 +322,31 @@ const char *OpenCJ_MasterServersDefault(void)
         return acceptedMasterServers;
     }
     return BUILT_IN_MASTER_SERVERS;
+}
+
+void OpenCJ_RegisterClientInstallCvars(void)
+{
+    clientInstallUrl = Cvar_RegisterString("opencj_client_install_url", "", 0,
+        "Short web address where players can get the CoD4X client; shown to stock CoD4 1.7 players");
+}
+
+void OpenCJ_RejectStockClient(netadr_t *from)
+{
+    char message[STOCK_CLIENT_MESSAGE_SIZE];
+
+    /* The stock game shows this text in an error box that cannot be copied
+       from, so the address goes on its own line and should be short enough
+       to type. */
+    if(clientInstallUrl && clientInstallUrl->string[0])
+    {
+        Com_sprintf(message, sizeof(message),
+            "This server needs the CoD4X 1.8 client.\nGet it from:\n%s", clientInstallUrl->string);
+    }
+    else
+    {
+        Q_strncpyz(message, "This server needs the CoD4X 1.8 client.", sizeof(message));
+    }
+
+    NET_OutOfBandPrint(NS_SERVER, from, "error\n%s\n", message);
+    Com_Printf(CON_CHANNEL_SERVER, "Refused a stock CoD4 client from %s\n", NET_AdrToString(from));
 }
