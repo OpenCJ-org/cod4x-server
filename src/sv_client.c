@@ -1569,14 +1569,15 @@ __cdecl void SV_WriteDownloadToClient( client_t *cl ) {
 		// DHM - Nerve
 		// CVE-2006-2082
 		// validate the download against the list of pak files
-        // Managed downloads expose the active map and loaded mod assets only. The
+        // Downloads expose the active map and loaded mod assets only. The
         // legacy verifier accepts arbitrary usermaps paths, which would let a
         // public server leak private maps sharing the same asset directory.
+        // OpenCJ: this applies with and without a fast-download key.
         // Steam-group admission can bypass the normal password rejection. It must
         // never grant protected file access without actual join-password validation.
-        qboolean managed_path_allowed = !sv_wwwDownloadKey->string[0] ||
-            (SV_DownloadPathAllowed(cl->downloadName, sv_mapname->string) &&
-             (!sv_password->string[0] || cl->hasValidPassword));
+        qboolean managed_path_allowed =
+            SV_DownloadPathAllowed(cl->downloadName, sv_mapname->string, fs_gameDirVar->string) &&
+            (!sv_password->string[0] || cl->hasValidPassword);
         if (!managed_path_allowed || !FS_VerifyPak(cl->downloadName))
         {
    			// will drop the client and leave it hanging on the other side. good for him

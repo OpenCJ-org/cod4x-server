@@ -9,6 +9,9 @@
 #define DOWNLOAD_PATH_CHARACTERS 128
 #define SHA256_BYTES 32
 #define DOWNLOAD_SIGNATURE_CHARACTERS 43
+#define MOD_DIRECTORY_CHARACTERS 64
+// The managed download server publishes the mod folder at this path.
+#define MANAGED_MOD_DIRECTORY "mods/opencj"
 
 static int IsDownloadCharacter(unsigned char character)
 {
@@ -17,9 +20,43 @@ static int IsDownloadCharacter(unsigned char character)
            (character >= '0' && character <= '9') || character == '_';
 }
 
-static int IsDownloadPath(const char *path)
+// A mod folder as fs_game names it: "mods/" and a plain folder name.
+static int IsModDirectory(const char *mod_directory)
+{
+    size_t length = strlen(mod_directory);
+    if (length <= 5 || length > MOD_DIRECTORY_CHARACTERS || strncmp(mod_directory, "mods/", 5) != 0)
+    {
+        return 0;
+    }
+    for (const char *cursor = mod_directory + 5; *cursor; ++cursor)
+    {
+        if (!IsDownloadCharacter((unsigned char)*cursor))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// The file name after "<mod_directory>/", or NULL when path is not in that folder.
+static const char *ModFileName(const char *path, const char *mod_directory)
+{
+    if (mod_directory == NULL || !IsModDirectory(mod_directory))
+    {
+        return NULL;
+    }
+    size_t length = strlen(mod_directory);
+    if (strncmp(path, mod_directory, length) != 0 || path[length] != '/')
+    {
+        return NULL;
+    }
+    return path + length + 1;
+}
+
+static int IsDownloadPath(const char *path, const char *mod_directory)
 {
     const char *filename;
+    const char *mod_filename = ModFileName(path, mod_directory);
     size_t length = strlen(path);
     if (length == 0 || length > DOWNLOAD_PATH_CHARACTERS)
     {
@@ -42,9 +79,9 @@ static int IsDownloadPath(const char *path)
         }
         filename = separator + 1;
     }
-    else if (strncmp(path, "mods/opencj/", 12) == 0)
+    else if (mod_filename != NULL)
     {
-        filename = path + 12;
+        filename = mod_filename;
     }
     else
     {
@@ -65,13 +102,13 @@ static int IsDownloadPath(const char *path)
     return extension != NULL && (strcmp(extension, ".ff") == 0 || strcmp(extension, ".iwd") == 0);
 }
 
-int SV_DownloadPathAllowed(const char *path, const char *current_map)
+int SV_DownloadPathAllowed(const char *path, const char *current_map, const char *mod_directory)
 {
-    if (path == NULL || current_map == NULL || !IsDownloadPath(path))
+    if (path == NULL || current_map == NULL || !IsDownloadPath(path, mod_directory))
     {
         return 0;
     }
-    if (strncmp(path, "mods/opencj/", 12) == 0)
+    if (ModFileName(path, mod_directory) != NULL)
     {
         return 1;
     }
@@ -92,7 +129,7 @@ int SV_SignedDownloadURL(const char *base_url, const char *secret, const char *p
     output[0] = '\0';
     if (base_url == NULL || secret == NULL || path == NULL || client_ip == NULL ||
         strncmp(base_url, "http://", 7) != 0 || strlen(secret) != DOWNLOAD_SECRET_CHARACTERS ||
-        !IsDownloadPath(path) || now_seconds > UINT64_MAX - SV_DOWNLOAD_TICKET_SECONDS)
+        !IsDownloadPath(path, MANAGED_MOD_DIRECTORY) || now_seconds > UINT64_MAX - SV_DOWNLOAD_TICKET_SECONDS)
     {
         return 0;
     }
