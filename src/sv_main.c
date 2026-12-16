@@ -1957,7 +1957,8 @@ __optimize3 __regparm2 void SV_ConnectionlessPacket( netadr_t *from, msg_t *msg 
         SVC_SourceEngineQuery_Challenge( from );
     } else if (!Q_stricmp(c, "error")) {
         char errbuf[256];
-        Com_Printf(CON_CHANNEL_SERVER,"Error: %s\n", MSG_ReadString(msg, errbuf, sizeof(errbuf)));
+        // OpenCJ: unauthenticated; logged only in developer mode.
+        Com_DPrintf(CON_CHANNEL_SERVER,"Error: %s\n", MSG_ReadString(msg, errbuf, sizeof(errbuf)));
     } else {
         Com_DPrintf(CON_CHANNEL_SERVER,"bad connectionless packet from %s\n", NET_AdrToString (from));
     }
