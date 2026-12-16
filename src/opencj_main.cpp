@@ -406,6 +406,78 @@ static void PlayerCmd_SetAutoRPG(scr_entref_t arg)
     Scr_AddBool(qtrue);
 }
 
+// Bounce prediction for Auto RPG "full": the free fall is stepped this often and
+// at most this far ahead (milliseconds). Gravity per second after the engine's
+// per-frame rounding is 2000/3 at 333 FPS and 750 at 250 and 125; the middle is
+// close enough for the half second it looks ahead.
+// The contents a player's movement collides with (ClientThink_real's mask).
+static const int PLAYER_MOVEMENT_CONTENTS = 42008593;
+static const int BOUNCE_PREDICTION_STEP_MS = 10;
+static const int BOUNCE_PREDICTION_MAX_MS = 1500;
+static const float BOUNCE_PREDICTION_GRAVITY = 710.0f;
+// A face the player can bounce on: steeper than walkable ground (normal z 0.7),
+// but not a wall. Below this normal z a contact is treated as a wall.
+static const float BOUNCE_FACE_MIN_NORMAL_Z = 0.1f;
+static const float WALKABLE_MIN_NORMAL_Z = 0.7f;
+
+// GSC: self predictBounceMs(). Milliseconds until the player's free fall, kept as
+// it is (no keys, no air control), first touches a face steep enough to bounce
+// on; -1 when it first touches ground, a wall or nothing within 1.5 s, or when
+// the player is not in the air. One hull trace per 10 ms of flight.
+static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    gentity_t *player = &g_entities[arg.entnum];
+    if (!player->client || player->client->ps.groundEntityNum != ENTITYNUM_NONE)
+    {
+        Scr_AddInt(-1);
+        return;
+    }
+    const playerState_t *playerState = &player->client->ps;
+    vec3_t position = {playerState->origin[0], playerState->origin[1], playerState->origin[2]};
+    vec3_t velocity = {playerState->velocity[0], playerState->velocity[1], playerState->velocity[2]};
+    float stepSeconds = BOUNCE_PREDICTION_STEP_MS * 0.001f;
+    for (int elapsedMs = BOUNCE_PREDICTION_STEP_MS; elapsedMs <= BOUNCE_PREDICTION_MAX_MS;
+         elapsedMs += BOUNCE_PREDICTION_STEP_MS)
+    {
+        vec3_t next;
+        next[0] = position[0] + velocity[0] * stepSeconds;
+        next[1] = position[1] + velocity[1] * stepSeconds;
+        next[2] = position[2] + (velocity[2] - 0.5f * BOUNCE_PREDICTION_GRAVITY * stepSeconds) * stepSeconds;
+        velocity[2] -= BOUNCE_PREDICTION_GRAVITY * stepSeconds;
+        trace_t hit;
+        G_TraceCapsule(&hit, position, player->r.mins, player->r.maxs, next,
+                       playerState->clientNum, PLAYER_MOVEMENT_CONTENTS);
+        if (hit.startsolid || hit.allsolid)
+        {
+            Scr_AddInt(-1);
+            return;
+        }
+        if (hit.fraction < 1.0f)
+        {
+            bool isBounceFace = hit.normal[2] >= BOUNCE_FACE_MIN_NORMAL_Z &&
+                                hit.normal[2] < WALKABLE_MIN_NORMAL_Z;
+            if (!isBounceFace)
+            {
+                Scr_AddInt(-1);
+                return;
+            }
+            int hitMs = elapsedMs - BOUNCE_PREDICTION_STEP_MS +
+                        int(hit.fraction * BOUNCE_PREDICTION_STEP_MS);
+            Scr_AddInt(hitMs);
+            return;
+        }
+        position[0] = next[0];
+        position[1] = next[1];
+        position[2] = next[2];
+    }
+    Scr_AddInt(-1);
+}
+
 // GSC: self isAutoRPG(). Whether the automatic RPG shot on a bounce is on.
 static void PlayerCmd_IsAutoRPG(scr_entref_t arg)
 {
@@ -649,7 +721,6 @@ void renameClient(gclient_t *client, char *requestedName)
 static const vec3_t TELEPORT_HULL_MINS = {-15, -15, 0};
 static const vec3_t TELEPORT_HULL_MAXS = {15, 15, 70};
 static const vec3_t POINT_TRACE_BOUNDS = {0, 0, 0};
-static const int PLAYER_MOVEMENT_CONTENTS = 42008593;
 static const int SKY_SURFACE_FLAG = 4;
 static const float TELEPORT_HULL_HALF_WIDTH = 15;
 static const float TELEPORT_HULL_HALF_HEIGHT = 35;
@@ -905,6 +976,7 @@ void opencj_addMethodsAndFunctions(void)
     Scr_AddMethod("isrpgaim",               PlayerCmd_IsRPGAim,                 qfalse);
     Scr_AddMethod("setautorpg",             PlayerCmd_SetAutoRPG,               qfalse);
     Scr_AddMethod("isautorpg",              PlayerCmd_IsAutoRPG,                qfalse);
+    Scr_AddMethod("predictbouncems",        PlayerCmd_PredictBounceMs,          qfalse);
     Scr_AddMethod("enablewasdcallback",     PlayerCmd_EnableWASDCallback,       qfalse);
     Scr_AddMethod("disablewasdcallback",    PlayerCmd_DisableWASDCallback,      qfalse);
     Scr_AddMethod("player_onconnect",       opencj_onConnect,                   qfalse);
