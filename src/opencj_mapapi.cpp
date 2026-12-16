@@ -815,11 +815,20 @@ void MapFinishPlayerDamage(scr_entref_t entity)
     CallOriginalMethod("finishplayerdamage", entity);
 
     // The same push as openCJ\mapApi::damageKnockback (measured against the
-    // engine's own damage knockback on the cleaned maps).
-    float scaledDamage = damage * 0.3f;
-    if (scaledDamage > 60.0f)
+    // engine's own damage knockback on the cleaned maps): whole numbers, and no push
+    // for a hit without damage.
+    if (damage <= 0)
     {
-        scaledDamage = 60.0f;
+        return;
+    }
+    int scaledDamage = (int)(damage * 0.3f);
+    if (scaledDamage > 60)
+    {
+        scaledDamage = 60;
+    }
+    if (scaledDamage == 0)
+    {
+        return;
     }
     float speed = scaledDamage * (float)atof(storedKnockback) / 250.0f;
     playerState_t *state = SV_GameClientNum(slot);
