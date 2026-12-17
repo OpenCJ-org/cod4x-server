@@ -87,6 +87,8 @@ static bool opencj_autoRPGEnabled[MAX_CLIENTS];
 // The command time at which the click is sent (0: none), set by the script from
 // the predicted bounce.
 static int opencj_autoRPGClickAt[MAX_CLIENTS];
+// The command time the planned click's shot is for (AutoFPS keeps 333 for it).
+static int opencj_autoRPGShotAt[MAX_CLIENTS];
 // How long from a click's send to the first command with the fire key down,
 // in milliseconds of command time: smoothed over the clicks measured so far.
 static float opencj_autoRPGClickDelayMs[MAX_CLIENTS];
@@ -772,6 +774,7 @@ static void PlayerCmd_SetAutoRPGShot(scr_entref_t arg)
     // 0 means none, so a click due at command time 0 is sent a millisecond later.
     int clickAt = playerState->commandTime + clickInMs;
     opencj_autoRPGClickAt[clientNum] = clickAt != 0 ? clickAt : 1;
+    opencj_autoRPGShotAt[clientNum] = playerState->commandTime + shotInMs;
     Scr_AddInt(clickInMs);
 }
 
@@ -1532,6 +1535,8 @@ static void opencj_updateAutoRPGClick(client_t *client, const usercmd_t *command
     opencj_autoRPGClickAt[clientNum] = 0;
     opencj_autoRPGClickMeasuring[clientNum] = true;
     opencj_autoRPGClickSentAt[clientNum] = command->serverTime;
+    // 333 for the bounce and the push, not only a ping after the push is seen.
+    opencj_autoFpsExpectPush(clientNum, opencj_autoRPGShotAt[clientNum]);
     short thread = Scr_ExecEntThread(client->gentity, opencj_autoRPGClickHandler, 0);
     Scr_FreeThread(thread);
     SV_SendClientSnapshotNow(client);
