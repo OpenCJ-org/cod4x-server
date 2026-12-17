@@ -100,10 +100,13 @@ static const float AUTO_RPG_CLICK_DELAY_WEIGHT = 0.3f;
 // the way); it is not learned.
 static const int AUTO_RPG_MAX_CLICK_DELAY_MS = 400;
 // A click that would fire the RPG more than this long after the wanted shot is
-// not sent: a bounce found too late (under the sight's half second ahead) gave
-// shots 140-500 ms after it, which add little and look wrong. The player can
-// still click themselves.
-static const int AUTO_RPG_MAX_LATE_SHOT_MS = 50;
+// not sent: a bounce found far too late (under the sight's half second ahead)
+// gave shots 140-500 ms after it, which add little and look wrong. A bounce
+// found a little late still gets its shot, at most about 145 ms after it (with
+// the 45 ms delay), rather than none: 50 left a third of the bounces of a jump
+// with a late strafe switch without a shot (demo misses, 2026-12-17). The
+// player can still click themselves.
+static const int AUTO_RPG_MAX_LATE_SHOT_MS = 100;
 // The fire key's bit in usercmd_t.buttons.
 static const int BUTTON_FIRE = 1;
 // rpgaim.gsc's onAutoRPGClick, which sends the click through the client command menu.
@@ -437,6 +440,14 @@ static const float WALKABLE_MIN_NORMAL_Z = 0.7f;
 // the free fall without acceleration 6 of the first 13.
 static const int BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS = 150;
 static const int BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS = 50;
+// Within this long after a strafe switch the new side's turn is known: the
+// whole acceleration since the switch (at least the minimum window of it) is
+// carried forward, turn included. A switch about 600 ms before the bounce,
+// just when the click is decided, sent the speed gain alone past the face's
+// end; the curve since the switch found 2 more of 32 recorded bounces in time
+// (demos misses and attempts, 2026-12-17).
+static const int BOUNCE_PREDICTION_SWITCH_CURVE_MS = 400;
+static const int BOUNCE_PREDICTION_MIN_SWITCH_WINDOW_MS = 40;
 // Air strafing changes the horizontal velocity by a few hundred units per
 // second each second (up to about 450 measured, with the rounding gain). More
 // over the window means a wall, a bounce or a load changed it, which does not
@@ -470,19 +481,38 @@ struct AirVelocityHistory
     AirVelocitySample samples[AIR_VELOCITY_SAMPLE_COUNT];
     int sampleCount;
     int newestIndex;
+    // The strafe held last in this flight (1 W+A, -1 W+D, 0 none yet) and the
+    // command time of the last switch from one to the other.
+    int heldSide;
+    bool hasSwitch;
+    int switchCommandTimeMs;
 };
 static AirVelocityHistory opencj_airVelocityHistory[MAX_CLIENTS];
 
-// Keeps the player's horizontal velocity while in the air; landing empties the
-// history, so its samples always belong to the current flight.
+// Keeps the player's horizontal velocity and strafe switches while in the air;
+// landing empties the history, so its samples always belong to the current flight.
 static void opencj_recordAirVelocity(int clientNum, const playerState_t *playerState,
-                                     bool isOnGround)
+                                     const usercmd_t *command, bool isOnGround)
 {
     AirVelocityHistory &history = opencj_airVelocityHistory[clientNum];
     if (isOnGround)
     {
         history.sampleCount = 0;
+        history.heldSide = 0;
+        history.hasSwitch = false;
         return;
+    }
+    // W alone between the two strafe keys keeps the side held before.
+    bool holdsStrafe = command->forwardmove > 0 && command->rightmove != 0;
+    if (holdsStrafe)
+    {
+        int side = command->rightmove < 0 ? 1 : -1;
+        if (history.heldSide != 0 && side != history.heldSide)
+        {
+            history.hasSwitch = true;
+            history.switchCommandTimeMs = playerState->commandTime;
+        }
+        history.heldSide = side;
     }
     if (history.sampleCount > 0)
     {
@@ -508,21 +538,31 @@ static void opencj_recordAirVelocity(int clientNum, const playerState_t *playerS
     }
 }
 
-// The player's horizontal acceleration along the velocity (the speed gain, as a
-// vector along the current velocity) in units per second squared over the last
+// The player's horizontal acceleration in units per second squared over the last
 // BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS of this flight (less, down to the
-// minimum window, early in a flight). Returns false and leaves the outputs
+// minimum window, early in a flight): only the part along the velocity (the
+// speed gain, as a vector along the current velocity), except within
+// BOUNCE_PREDICTION_SWITCH_CURVE_MS after a strafe switch, where it is the whole
+// acceleration measured since the switch. Returns false and leaves the outputs
 // alone when the flight is too young, the player barely moves or a contact
 // changed the velocity.
 static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *playerState,
                                             float *accelerationX, float *accelerationY)
 {
     const AirVelocityHistory &history = opencj_airVelocityHistory[clientNum];
+    int sinceSwitchMs = playerState->commandTime - history.switchCommandTimeMs;
+    bool followsSwitch = history.hasSwitch && sinceSwitchMs >= BOUNCE_PREDICTION_MIN_SWITCH_WINDOW_MS &&
+                         sinceSwitchMs <= BOUNCE_PREDICTION_SWITCH_CURVE_MS;
     const AirVelocitySample *windowStart = NULL;
     for (int age = 0; age < history.sampleCount; age++)
     {
         int index = (history.newestIndex - age + AIR_VELOCITY_SAMPLE_COUNT) % AIR_VELOCITY_SAMPLE_COUNT;
-        windowStart = &history.samples[index];
+        const AirVelocitySample *candidate = &history.samples[index];
+        if (followsSwitch && candidate->commandTimeMs < history.switchCommandTimeMs)
+        {
+            break;
+        }
+        windowStart = candidate;
         if (playerState->commandTime - windowStart->commandTimeMs >=
             BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS)
         {
@@ -534,7 +574,12 @@ static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *
         return false;
     }
     int windowMs = playerState->commandTime - windowStart->commandTimeMs;
-    if (windowMs < BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS)
+    int minimumWindowMs = BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS;
+    if (followsSwitch)
+    {
+        minimumWindowMs = BOUNCE_PREDICTION_MIN_SWITCH_WINDOW_MS;
+    }
+    if (windowMs < minimumWindowMs)
     {
         return false;
     }
@@ -544,6 +589,12 @@ static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *
     if (!(sqrtf(measuredX * measuredX + measuredY * measuredY) <= BOUNCE_PREDICTION_MAX_ACCELERATION))
     {
         return false;
+    }
+    if (followsSwitch)
+    {
+        *accelerationX = measuredX;
+        *accelerationY = measuredY;
+        return true;
     }
     float horizontalSpeed = sqrtf(playerState->velocity[0] * playerState->velocity[0] +
                                   playerState->velocity[1] * playerState->velocity[1]);
@@ -649,7 +700,8 @@ int opencj_predictBounceMs(const float *origin, const float *velocity,
 }
 
 // GSC: self predictBounceMs(). Milliseconds until the player, still gaining speed
-// as in the last 150 ms (opencj_getRecentAirAcceleration), first touches a face steep
+// (and after a strafe switch turning) as in the last 150 ms
+// (opencj_getRecentAirAcceleration), first touches a face steep
 // enough to bounce on (opencj_predictBounceMs); -1 when the fall first touches
 // other ground, a wall or nothing within 1.5 s, or when the player is not in
 // the air.
@@ -1109,7 +1161,7 @@ void opencj_init(void)
         opencj_autoRPGClickAt[clientNum] = 0;
         opencj_autoRPGClickDelayMs[clientNum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
         opencj_autoRPGClickMeasuring[clientNum] = false;
-        opencj_airVelocityHistory[clientNum].sampleCount = 0;
+        memset(&opencj_airVelocityHistory[clientNum], 0, sizeof(opencj_airVelocityHistory[clientNum]));
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -1272,7 +1324,7 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_autoRPGClickAt[id.entnum] = 0;
     opencj_autoRPGClickDelayMs[id.entnum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
     opencj_autoRPGClickMeasuring[id.entnum] = false;
-    opencj_airVelocityHistory[id.entnum].sampleCount = 0;
+    memset(&opencj_airVelocityHistory[id.entnum], 0, sizeof(opencj_airVelocityHistory[id.entnum]));
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1618,7 +1670,7 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
     {
         // 3. onGround reporting
         bool isOnGround = (gclient->ps.groundEntityNum != 1023);
-        opencj_recordAirVelocity(clientNum, &gclient->ps, isOnGround);
+        opencj_recordAirVelocity(clientNum, &gclient->ps, ucmd, isOnGround);
         if (isOnGround != opencj_clientOnGround[clientNum])
         {
             opencj_clientOnGround[clientNum] = isOnGround;
