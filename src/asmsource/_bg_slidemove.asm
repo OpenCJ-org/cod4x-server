@@ -643,7 +643,7 @@ PM_StepSlideMove:
 	push esi
 	push ebx
 	sub esp, 0x10c
-	; OpenCJ: tutorial bounce assists: start a waiting bounce, remember the velocity before this move.
+	; OpenCJ: bounce reports and jump stats: a new move starts.
 	mov eax, [ebp+0x8]
 	mov [esp], eax
 	call OpenCJ_StepSlideMoveStart
@@ -1081,7 +1081,7 @@ PM_StepSlideMove_280:
 	call Jump_ClampVelocity
 	jmp PM_StepSlideMove_300
 ; OpenCJ: the stepped path of a jump is kept. Same clamp as PM_StepSlideMove_280,
-; then the tutorial bounce assists learn whether it was a bounce.
+; then bounce reports and jump stats learn whether it was a bounce.
 PM_StepSlideMove_opencj_stepped_jump_kept:
 	lea eax, [ebp-0x34]
 	mov [esp+0x4], eax
