@@ -83,6 +83,23 @@ static bool opencj_rpgAimEnabled[MAX_CLIENTS];
 // Auto RPG "full" (tutorial assist): the server fires the RPG in the command of a
 // real bounce (opencj_autoFireRPG). Off when a player connects.
 static bool opencj_autoRPGEnabled[MAX_CLIENTS];
+// A real bounce whose shot waits until the player has left its face: the push
+// of a shot in the bounce command meets the face again in the next command,
+// which turns part of it into speed along the face (engine measurements on
+// capped bounces: one frame later gives 3-9 units more height), and on
+// 2026-12-16 the player's own slightly late shots went higher than Full's.
+struct AutoRPGPendingShot
+{
+    bool pending;
+    int bounceCommandTime;
+    float faceNormal[3];
+};
+static AutoRPGPendingShot opencj_autoRPGPending[MAX_CLIENTS];
+// The player counts as on the face while a hull trace this far towards it
+// hits something; after this long the shot goes anyway (a shot loses about
+// 0.064 units of height per millisecond late, measured).
+static const float AUTO_RPG_FACE_CLEARANCE = 2.0f;
+static const int AUTO_RPG_MAX_WAIT_MS = 50;
 // playerState_t.weaponstate of a weapon that may fire (stock weaponstate_t
 // WEAPON_READY), and of one firing (WEAPON_FIRING, as PM_Weapon sets it).
 static const int WEAPON_STATE_READY = 0;
@@ -403,6 +420,7 @@ static void PlayerCmd_SetAutoRPG(scr_entref_t arg)
         return;
     }
     opencj_autoRPGEnabled[arg.entnum] = Scr_GetInt(0) != 0;
+    opencj_autoRPGPending[arg.entnum].pending = false;
     Scr_AddBool(qtrue);
 }
 
@@ -861,6 +879,7 @@ void opencj_init(void)
         gsc_saveposition_initclient(clientNum);
         opencj_rpgAimEnabled[clientNum] = false;
         opencj_autoRPGEnabled[clientNum] = false;
+        opencj_autoRPGPending[clientNum].pending = false;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -1018,6 +1037,7 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_clientOnGround[id.entnum] = false;
     opencj_rpgAimEnabled[id.entnum] = false;
     opencj_autoRPGEnabled[id.entnum] = false;
+    opencj_autoRPGPending[id.entnum].pending = false;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1205,9 +1225,8 @@ extern "C" void FireWeapon(gentity_t *ent, int gameTime);
 extern "C" void PM_AddEvent(playerState_t *playerState, int newEvent);
 
 // Fires the rocket launcher in the player's hands for the tutorial's Auto RPG
-// "full", right after the command that bounced: the push then comes after that
-// command's movement, as with a shot in the bounce command, so the bounce's
-// height cap does not cut it. Only a launcher that could fire now does: ready,
+// "full" (opencj_updateAutoRPG decides when). Only a launcher that could fire
+// now does: ready,
 // with a rocket in its clip. The shot is FireWeapon's, as for a click (aim
 // assist, push, the RPG callback and its run rules), and takes the rocket and
 // the fire time as PM_Weapon does; the client learns of it from the snapshot.
@@ -1257,6 +1276,57 @@ static void opencj_autoFireRPG(gentity_t *player)
     }
     PM_AddEvent(playerState, isLastShot ? EVENT_FIRE_WEAPON_LASTSHOT : EVENT_FIRE_WEAPON);
     FireWeapon(player, playerState->commandTime);
+}
+
+// Whether the player still touches the face of the bounce: a short hull trace
+// towards it.
+static bool opencj_touchesFace(gentity_t *player, const float *faceNormal)
+{
+    const playerState_t *playerState = &player->client->ps;
+    vec3_t towardsFace;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        towardsFace[axis] = playerState->origin[axis] - faceNormal[axis] * AUTO_RPG_FACE_CLEARANCE;
+    }
+    trace_t hit;
+    G_TraceCapsule(&hit, playerState->origin, player->r.mins, player->r.maxs, towardsFace,
+                   playerState->clientNum, PLAYER_MOVEMENT_CONTENTS);
+    return hit.startsolid || hit.fraction < 1.0f;
+}
+
+// Auto RPG "full": after a real bounce, fires on the first command that ends
+// off the bounce face, or AUTO_RPG_MAX_WAIT_MS after the bounce.
+static void opencj_updateAutoRPG(gentity_t *player, bool bounced, int commandTime)
+{
+    int clientNum = player->s.number;
+    AutoRPGPendingShot &shot = opencj_autoRPGPending[clientNum];
+    if (!opencj_autoRPGEnabled[clientNum])
+    {
+        shot.pending = false;
+        return;
+    }
+    if (bounced)
+    {
+        shot.pending = opencj_bounceLastFaceNormal(clientNum, shot.faceNormal);
+        shot.bounceCommandTime = commandTime;
+        return;
+    }
+    if (!shot.pending)
+    {
+        return;
+    }
+    if (player->client->ps.groundEntityNum != ENTITYNUM_NONE)
+    {
+        shot.pending = false;
+        return;
+    }
+    long long waitedMs = static_cast<long long>(commandTime) - shot.bounceCommandTime;
+    if (waitedMs < AUTO_RPG_MAX_WAIT_MS && opencj_touchesFace(player, shot.faceNormal))
+    {
+        return;
+    }
+    shot.pending = false;
+    opencj_autoFireRPG(player);
 }
 
 void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
@@ -1412,10 +1482,7 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
         // ("mini bounce"), a slide or a fall onto the face is not a bounce. The
         // bounce hooks sort the contact during this command (server-ext/opencj_bounce.cpp).
         bool bounced = opencj_bounceTakeRealBounce(clientNum);
-        if (bounced && opencj_autoRPGEnabled[clientNum])
-        {
-            opencj_autoFireRPG(client->gentity);
-        }
+        opencj_updateAutoRPG(client->gentity, bounced, gclient->sess.cmd.serverTime);
         if (bounced && opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED])
         {
             Scr_AddInt(gclient->sess.cmd.serverTime);
