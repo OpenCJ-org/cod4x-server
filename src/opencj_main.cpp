@@ -99,6 +99,11 @@ static const float AUTO_RPG_CLICK_DELAY_WEIGHT = 0.3f;
 // A measured delay above this is a click the client acted on late (a menu in
 // the way); it is not learned.
 static const int AUTO_RPG_MAX_CLICK_DELAY_MS = 400;
+// A click that would fire the RPG more than this long after the wanted shot is
+// not sent: a bounce found too late (under the sight's half second ahead) gave
+// shots 140-500 ms after it, which add little and look wrong. The player can
+// still click themselves.
+static const int AUTO_RPG_MAX_LATE_SHOT_MS = 50;
 // The fire key's bit in usercmd_t.buttons.
 static const int BUTTON_FIRE = 1;
 // rpgaim.gsc's onAutoRPGClick, which sends the click through the client command menu.
@@ -421,11 +426,218 @@ static const float BOUNCE_PREDICTION_GRAVITY = 710.0f;
 // but not a wall. Below this normal z a contact is treated as a wall.
 static const float BOUNCE_FACE_MIN_NORMAL_Z = 0.1f;
 static const float WALKABLE_MIN_NORMAL_Z = 0.7f;
+// The player keeps strafing until the bounce, so the prediction carries the
+// recent horizontal acceleration forward: measured over this window, and only
+// this share of it, since the gain falls as the speed grows and a strafe switch
+// turns the other way. On 13 recorded approaches to one bounce (mp_blue2,
+// 2026-12-17), 540-640 ms before it, the free fall without acceleration found
+// 6 in time; with half the acceleration all 13, within -31 to +34 ms (5th to
+// 95th percentile), where the full acceleration was 21 ms early in the middle.
+static const int BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS = 150;
+static const int BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS = 50;
+static const float BOUNCE_PREDICTION_ACCELERATION_SHARE = 0.5f;
+// Air strafing changes the horizontal velocity by a few hundred units per
+// second each second (up to about 450 measured, with the rounding gain). More
+// over the window means a wall, a bounce or a load changed it, which does not
+// go on: the fall is then predicted without acceleration.
+static const float BOUNCE_PREDICTION_MAX_ACCELERATION = 1200.0f;
+// A bounce at the foot of a face, just above the floor, is decided by a few
+// units: a predicted landing this close in front of a bounce face counts as
+// reaching the face (most recorded approaches were predicted to land 5-40
+// units short and bounced).
+static const float BOUNCE_PREDICTION_NEAR_MISS_UNITS = 40.0f;
+// The landing is traced forward from this far above the floor it hit.
+static const float BOUNCE_PREDICTION_NEAR_MISS_LIFT = 1.0f;
 
-// GSC: self predictBounceMs(). Milliseconds until the player's free fall, kept as
-// it is (no keys, no air control), first touches a face steep enough to bounce
-// on; -1 when it first touches ground, a wall or nothing within 1.5 s, or when
-// the player is not in the air. One hull trace per 10 ms of flight.
+// Recent horizontal velocities in the air, one per AIR_VELOCITY_SAMPLE_MS of
+// command time, for the acceleration the bounce prediction carries forward. A
+// gap longer than AIR_VELOCITY_MAX_GAP_MS (lag, a load) starts a new history.
+static const int AIR_VELOCITY_SAMPLE_MS = 10;
+static const int AIR_VELOCITY_SAMPLE_COUNT = 32;
+static const int AIR_VELOCITY_MAX_GAP_MS = 100;
+struct AirVelocitySample
+{
+    int commandTimeMs;
+    float velocityX;
+    float velocityY;
+};
+struct AirVelocityHistory
+{
+    AirVelocitySample samples[AIR_VELOCITY_SAMPLE_COUNT];
+    int sampleCount;
+    int newestIndex;
+};
+static AirVelocityHistory opencj_airVelocityHistory[MAX_CLIENTS];
+
+// Keeps the player's horizontal velocity while in the air; landing empties the
+// history, so its samples always belong to the current flight.
+static void opencj_recordAirVelocity(int clientNum, const playerState_t *playerState,
+                                     bool isOnGround)
+{
+    AirVelocityHistory &history = opencj_airVelocityHistory[clientNum];
+    if (isOnGround)
+    {
+        history.sampleCount = 0;
+        return;
+    }
+    if (history.sampleCount > 0)
+    {
+        int sinceNewestMs = playerState->commandTime - history.samples[history.newestIndex].commandTimeMs;
+        bool isGap = sinceNewestMs < 0 || sinceNewestMs > AIR_VELOCITY_MAX_GAP_MS;
+        if (isGap)
+        {
+            history.sampleCount = 0;
+        }
+        else if (sinceNewestMs < AIR_VELOCITY_SAMPLE_MS)
+        {
+            return;
+        }
+    }
+    history.newestIndex = (history.newestIndex + 1) % AIR_VELOCITY_SAMPLE_COUNT;
+    AirVelocitySample &sample = history.samples[history.newestIndex];
+    sample.commandTimeMs = playerState->commandTime;
+    sample.velocityX = playerState->velocity[0];
+    sample.velocityY = playerState->velocity[1];
+    if (history.sampleCount < AIR_VELOCITY_SAMPLE_COUNT)
+    {
+        history.sampleCount++;
+    }
+}
+
+// The player's horizontal acceleration in units per second squared over the
+// last BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS of this flight (less, down to
+// the minimum window, early in a flight). Returns false and leaves the outputs
+// alone when the flight is too young or a contact changed the velocity.
+static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *playerState,
+                                            float *accelerationX, float *accelerationY)
+{
+    const AirVelocityHistory &history = opencj_airVelocityHistory[clientNum];
+    const AirVelocitySample *windowStart = NULL;
+    for (int age = 0; age < history.sampleCount; age++)
+    {
+        int index = (history.newestIndex - age + AIR_VELOCITY_SAMPLE_COUNT) % AIR_VELOCITY_SAMPLE_COUNT;
+        windowStart = &history.samples[index];
+        if (playerState->commandTime - windowStart->commandTimeMs >=
+            BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS)
+        {
+            break;
+        }
+    }
+    if (!windowStart)
+    {
+        return false;
+    }
+    int windowMs = playerState->commandTime - windowStart->commandTimeMs;
+    if (windowMs < BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS)
+    {
+        return false;
+    }
+    float windowSeconds = windowMs * 0.001f;
+    float measuredX = (playerState->velocity[0] - windowStart->velocityX) / windowSeconds;
+    float measuredY = (playerState->velocity[1] - windowStart->velocityY) / windowSeconds;
+    if (!(sqrtf(measuredX * measuredX + measuredY * measuredY) <= BOUNCE_PREDICTION_MAX_ACCELERATION))
+    {
+        return false;
+    }
+    *accelerationX = measuredX;
+    *accelerationY = measuredY;
+    return true;
+}
+
+// For a predicted landing on walkable ground at landingMs: the milliseconds
+// until the player would reach a bounce face within
+// BOUNCE_PREDICTION_NEAR_MISS_UNITS ahead along the horizontal velocity, or -1.
+static int opencj_predictBounceFaceAhead(const float *landing, const float *velocity, int landingMs,
+                                         const float *mins, const float *maxs, int passEntityNum)
+{
+    float horizontalSpeed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    if (!(horizontalSpeed >= 1.0f))
+    {
+        return -1;
+    }
+    vec3_t start = {landing[0], landing[1], landing[2] + BOUNCE_PREDICTION_NEAR_MISS_LIFT};
+    vec3_t end;
+    end[0] = start[0] + velocity[0] / horizontalSpeed * BOUNCE_PREDICTION_NEAR_MISS_UNITS;
+    end[1] = start[1] + velocity[1] / horizontalSpeed * BOUNCE_PREDICTION_NEAR_MISS_UNITS;
+    end[2] = start[2];
+    trace_t ahead;
+    G_TraceCapsule(&ahead, start, mins, maxs, end, passEntityNum, PLAYER_MOVEMENT_CONTENTS);
+    bool reachesBounceFace = !ahead.startsolid && ahead.fraction < 1.0f &&
+                             ahead.normal[2] >= BOUNCE_FACE_MIN_NORMAL_Z &&
+                             ahead.normal[2] < WALKABLE_MIN_NORMAL_Z;
+    if (!reachesBounceFace)
+    {
+        return -1;
+    }
+    float aheadSeconds = ahead.fraction * BOUNCE_PREDICTION_NEAR_MISS_UNITS / horizontalSpeed;
+    return landingMs + int(aheadSeconds * 1000.0f);
+}
+
+// Milliseconds until a player hull (mins, maxs) at origin with velocity first
+// touches a face steep enough to bounce on, falling under gravity while the
+// horizontal velocity keeps changing by horizontalAcceleration (units/s/s, x
+// and y). A landing just in front of a bounce face counts as that face
+// (opencj_predictBounceFaceAhead). -1 when it first touches other ground, a
+// wall, starts in solid or touches nothing within BOUNCE_PREDICTION_MAX_MS.
+// One hull trace per BOUNCE_PREDICTION_STEP_MS of flight.
+int opencj_predictBounceMs(const float *origin, const float *velocity,
+                           const float *horizontalAcceleration, const float *mins,
+                           const float *maxs, int passEntityNum)
+{
+    vec3_t position = {origin[0], origin[1], origin[2]};
+    vec3_t predictedVelocity = {velocity[0], velocity[1], velocity[2]};
+    float stepSeconds = BOUNCE_PREDICTION_STEP_MS * 0.001f;
+    for (int elapsedMs = BOUNCE_PREDICTION_STEP_MS; elapsedMs <= BOUNCE_PREDICTION_MAX_MS;
+         elapsedMs += BOUNCE_PREDICTION_STEP_MS)
+    {
+        vec3_t next;
+        next[0] = position[0] + predictedVelocity[0] * stepSeconds;
+        next[1] = position[1] + predictedVelocity[1] * stepSeconds;
+        next[2] = position[2] +
+                  (predictedVelocity[2] - 0.5f * BOUNCE_PREDICTION_GRAVITY * stepSeconds) * stepSeconds;
+        predictedVelocity[2] -= BOUNCE_PREDICTION_GRAVITY * stepSeconds;
+        predictedVelocity[0] += horizontalAcceleration[0] * stepSeconds;
+        predictedVelocity[1] += horizontalAcceleration[1] * stepSeconds;
+        trace_t hit;
+        G_TraceCapsule(&hit, position, mins, maxs, next, passEntityNum, PLAYER_MOVEMENT_CONTENTS);
+        if (hit.startsolid || hit.allsolid)
+        {
+            return -1;
+        }
+        if (hit.fraction < 1.0f)
+        {
+            int hitMs = elapsedMs - BOUNCE_PREDICTION_STEP_MS +
+                        int(hit.fraction * BOUNCE_PREDICTION_STEP_MS);
+            bool isBounceFace = hit.normal[2] >= BOUNCE_FACE_MIN_NORMAL_Z &&
+                                hit.normal[2] < WALKABLE_MIN_NORMAL_Z;
+            if (isBounceFace)
+            {
+                return hitMs;
+            }
+            if (hit.normal[2] < WALKABLE_MIN_NORMAL_Z)
+            {
+                return -1;
+            }
+            vec3_t landing;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                landing[axis] = position[axis] + (next[axis] - position[axis]) * hit.fraction;
+            }
+            return opencj_predictBounceFaceAhead(landing, predictedVelocity, hitMs, mins, maxs,
+                                                 passEntityNum);
+        }
+        position[0] = next[0];
+        position[1] = next[1];
+        position[2] = next[2];
+    }
+    return -1;
+}
+
+// GSC: self predictBounceMs(). Milliseconds until the player, still strafing as
+// in the last 150 ms (half of that acceleration), first touches a face steep
+// enough to bounce on (opencj_predictBounceMs); -1 when the fall first touches
+// other ground, a wall or nothing within 1.5 s, or when the player is not in
+// the air.
 static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
 {
     if (!isClientEntity(arg))
@@ -440,52 +652,26 @@ static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
         return;
     }
     const playerState_t *playerState = &player->client->ps;
-    vec3_t position = {playerState->origin[0], playerState->origin[1], playerState->origin[2]};
-    vec3_t velocity = {playerState->velocity[0], playerState->velocity[1], playerState->velocity[2]};
-    float stepSeconds = BOUNCE_PREDICTION_STEP_MS * 0.001f;
-    for (int elapsedMs = BOUNCE_PREDICTION_STEP_MS; elapsedMs <= BOUNCE_PREDICTION_MAX_MS;
-         elapsedMs += BOUNCE_PREDICTION_STEP_MS)
+    float horizontalAcceleration[2] = {0, 0};
+    float measuredX = 0;
+    float measuredY = 0;
+    if (opencj_getRecentAirAcceleration(arg.entnum, playerState, &measuredX, &measuredY))
     {
-        vec3_t next;
-        next[0] = position[0] + velocity[0] * stepSeconds;
-        next[1] = position[1] + velocity[1] * stepSeconds;
-        next[2] = position[2] + (velocity[2] - 0.5f * BOUNCE_PREDICTION_GRAVITY * stepSeconds) * stepSeconds;
-        velocity[2] -= BOUNCE_PREDICTION_GRAVITY * stepSeconds;
-        trace_t hit;
-        G_TraceCapsule(&hit, position, player->r.mins, player->r.maxs, next,
-                       playerState->clientNum, PLAYER_MOVEMENT_CONTENTS);
-        if (hit.startsolid || hit.allsolid)
-        {
-            Scr_AddInt(-1);
-            return;
-        }
-        if (hit.fraction < 1.0f)
-        {
-            bool isBounceFace = hit.normal[2] >= BOUNCE_FACE_MIN_NORMAL_Z &&
-                                hit.normal[2] < WALKABLE_MIN_NORMAL_Z;
-            if (!isBounceFace)
-            {
-                Scr_AddInt(-1);
-                return;
-            }
-            int hitMs = elapsedMs - BOUNCE_PREDICTION_STEP_MS +
-                        int(hit.fraction * BOUNCE_PREDICTION_STEP_MS);
-            Scr_AddInt(hitMs);
-            return;
-        }
-        position[0] = next[0];
-        position[1] = next[1];
-        position[2] = next[2];
+        horizontalAcceleration[0] = measuredX * BOUNCE_PREDICTION_ACCELERATION_SHARE;
+        horizontalAcceleration[1] = measuredY * BOUNCE_PREDICTION_ACCELERATION_SHARE;
     }
-    Scr_AddInt(-1);
+    Scr_AddInt(opencj_predictBounceMs(playerState->origin, playerState->velocity,
+                                      horizontalAcceleration, player->r.mins, player->r.maxs,
+                                      playerState->clientNum));
 }
 
 // GSC: self setAutoRPGShot(<ms>). Auto RPG "full": the RPG should fire this many
 // milliseconds after the player's latest command (the predicted bounce plus the
 // wanted delay); -1 cancels. The click is planned the sight's remaining time and
 // the measured click delay earlier, and sent with the command that reaches that
-// time (at once when it has passed). Returns the planned click's milliseconds
-// from the latest command, or -1.
+// time (at once when it has passed by at most AUTO_RPG_MAX_LATE_SHOT_MS). Returns
+// the planned click's milliseconds from the latest command, or -1 when there is
+// no click: cancelled, no weapon, or too late for the shot.
 static void PlayerCmd_SetAutoRPGShot(scr_entref_t arg)
 {
     if (!isClientEntity(arg))
@@ -506,6 +692,12 @@ static void PlayerCmd_SetAutoRPGShot(scr_entref_t arg)
     WeaponDef *weaponDef = BG_GetWeaponDef(playerState->weapon);
     float sightMs = weaponDef->iAdsTransInTime * (1.0f - playerState->fWeaponPosFrac);
     int clickInMs = int(shotInMs - sightMs - opencj_autoRPGClickDelayMs[clientNum]);
+    if (clickInMs < -AUTO_RPG_MAX_LATE_SHOT_MS)
+    {
+        opencj_autoRPGClickAt[clientNum] = 0;
+        Scr_AddInt(-1);
+        return;
+    }
     if (clickInMs < 0)
     {
         clickInMs = 0;
@@ -902,6 +1094,7 @@ void opencj_init(void)
         opencj_autoRPGClickAt[clientNum] = 0;
         opencj_autoRPGClickDelayMs[clientNum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
         opencj_autoRPGClickMeasuring[clientNum] = false;
+        opencj_airVelocityHistory[clientNum].sampleCount = 0;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -1064,6 +1257,7 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_autoRPGClickAt[id.entnum] = 0;
     opencj_autoRPGClickDelayMs[id.entnum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
     opencj_autoRPGClickMeasuring[id.entnum] = false;
+    opencj_airVelocityHistory[id.entnum].sampleCount = 0;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1409,6 +1603,7 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
     {
         // 3. onGround reporting
         bool isOnGround = (gclient->ps.groundEntityNum != 1023);
+        opencj_recordAirVelocity(clientNum, &gclient->ps, isOnGround);
         if (isOnGround != opencj_clientOnGround[clientNum])
         {
             opencj_clientOnGround[clientNum] = isOnGround;

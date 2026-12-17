@@ -66,6 +66,9 @@ int opencj_getClientBanMessage(uint64_t playerID, uint64_t steamID, char *messag
 void Ext_RPGFiredCallback(gentity_t *, gentity_t *);
 void Ext_WeaponFiredCallback(gentity_t *);
 void Ext_AimRPGShot(gentity_t *shooter, float *weaponParms);
+int opencj_predictBounceMs(const float *origin, const float *velocity,
+                           const float *horizontalAcceleration, const float *mins,
+                           const float *maxs, int passEntityNum);
 int Ext_IsPlayerAllowedToEle(struct pmove_t *);
 void Ext_PlayerTryingToEle(struct pmove_t *);
 void Ext_PlayerNotEle(struct pmove_t *);
