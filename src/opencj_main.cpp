@@ -455,6 +455,19 @@ static const int BOUNCE_PREDICTION_MIN_SWITCH_WINDOW_MS = 40;
 // over the window means a wall, a bounce or a load changed it, which does not
 // go on: the fall is then predicted without acceleration.
 static const float BOUNCE_PREDICTION_MAX_ACCELERATION = 1200.0f;
+// When the speed gain finds no bounce, the fall is tried again carrying the
+// player's curve: the turn and speed gain measured since the last strafe switch,
+// over at most this long (and at least the minimum). Measured over 150 ms at
+// 333 the turn reads about nothing, because the rounding holds one velocity
+// component still for stretches. A player curving one way the whole fall into
+// a 16-unit ramp beside a block (demo no_rpg_fired, mp_blue2, 2026-12-17) was
+// predicted 30 units off the ramp into the block's side until 15 ms before it;
+// the curve finds it and 29 of 33 recorded bounces are found in time (28
+// before), with one more click on a landing just short of a face (9 of 11
+// recorded misses, 8 before). The curve alone, or whenever one strafe was held
+// so far, found only 19-20 of 33: most players switch after the shot is planned.
+static const int BOUNCE_PREDICTION_CURVE_WINDOW_MS = 800;
+static const int BOUNCE_PREDICTION_MIN_CURVE_WINDOW_MS = 40;
 // A bounce at the foot of a face, just above the floor, is decided by a few
 // units: a predicted landing this close in front of a bounce face counts as
 // reaching the face. With the speed gain in the prediction, 15 finds as many
@@ -470,7 +483,7 @@ static const float BOUNCE_PREDICTION_NEAR_MISS_LIFT = 1.0f;
 // command time, for the acceleration the bounce prediction carries forward. A
 // gap longer than AIR_VELOCITY_MAX_GAP_MS (lag, a load) starts a new history.
 static const int AIR_VELOCITY_SAMPLE_MS = 10;
-static const int AIR_VELOCITY_SAMPLE_COUNT = 32;
+static const int AIR_VELOCITY_SAMPLE_COUNT = 82;
 static const int AIR_VELOCITY_MAX_GAP_MS = 100;
 struct AirVelocitySample
 {
@@ -612,6 +625,52 @@ static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *
     return true;
 }
 
+// The player's curve in this flight since the last strafe switch, over at most
+// BOUNCE_PREDICTION_CURVE_WINDOW_MS: the horizontal speed gain (units/s/s) and
+// turn of the velocity (radians/s, counterclockwise positive). False when the
+// window is shorter than BOUNCE_PREDICTION_MIN_CURVE_WINDOW_MS or the player
+// barely moves.
+static bool opencj_getAirCurve(int clientNum, const playerState_t *playerState, float *speedGain,
+                               float *turnRate)
+{
+    const AirVelocityHistory &history = opencj_airVelocityHistory[clientNum];
+    const AirVelocitySample *windowStart = NULL;
+    for (int age = 0; age < history.sampleCount; age++)
+    {
+        int index = (history.newestIndex - age + AIR_VELOCITY_SAMPLE_COUNT) % AIR_VELOCITY_SAMPLE_COUNT;
+        const AirVelocitySample *candidate = &history.samples[index];
+        if (history.hasSwitch && candidate->commandTimeMs < history.switchCommandTimeMs)
+        {
+            break;
+        }
+        windowStart = candidate;
+        if (playerState->commandTime - windowStart->commandTimeMs >= BOUNCE_PREDICTION_CURVE_WINDOW_MS)
+        {
+            break;
+        }
+    }
+    if (!windowStart)
+    {
+        return false;
+    }
+    int windowMs = playerState->commandTime - windowStart->commandTimeMs;
+    float startSpeed = sqrtf(windowStart->velocityX * windowStart->velocityX +
+                             windowStart->velocityY * windowStart->velocityY);
+    float speed = sqrtf(playerState->velocity[0] * playerState->velocity[0] +
+                        playerState->velocity[1] * playerState->velocity[1]);
+    if (windowMs < BOUNCE_PREDICTION_MIN_CURVE_WINDOW_MS || !(startSpeed >= 1.0f) || !(speed >= 1.0f))
+    {
+        return false;
+    }
+    float windowSeconds = windowMs * 0.001f;
+    float turn = atan2f(playerState->velocity[1], playerState->velocity[0]) -
+                 atan2f(windowStart->velocityY, windowStart->velocityX);
+    turn = remainderf(turn, float(2.0 * M_PI));
+    *speedGain = (speed - startSpeed) / windowSeconds;
+    *turnRate = turn / windowSeconds;
+    return fabsf(*speedGain) <= BOUNCE_PREDICTION_MAX_ACCELERATION;
+}
+
 // For a predicted landing on walkable ground at landingMs: the milliseconds
 // until the player would reach a bounce face within
 // BOUNCE_PREDICTION_NEAR_MISS_UNITS ahead along the horizontal velocity, or -1.
@@ -648,13 +707,18 @@ static int opencj_predictBounceFaceAhead(const float *landing, const float *velo
 // (opencj_predictBounceFaceAhead). -1 when it first touches other ground, a
 // wall, starts in solid or touches nothing within BOUNCE_PREDICTION_MAX_MS.
 // One hull trace per BOUNCE_PREDICTION_STEP_MS of flight.
-int opencj_predictBounceMs(const float *origin, const float *velocity,
-                           const float *horizontalAcceleration, const float *mins,
-                           const float *maxs, int passEntityNum)
+// opencj_predictBounceMs along a curve: each step the horizontal velocity also
+// turns by turnRate (radians/s) and gains speedGain (units/s/s) along itself.
+static int opencj_predictCurvedBounceMs(const float *origin, const float *velocity,
+                                        const float *horizontalAcceleration, float speedGain,
+                                        float turnRate, const float *mins, const float *maxs,
+                                        int passEntityNum)
 {
     vec3_t position = {origin[0], origin[1], origin[2]};
     vec3_t predictedVelocity = {velocity[0], velocity[1], velocity[2]};
     float stepSeconds = BOUNCE_PREDICTION_STEP_MS * 0.001f;
+    float stepCos = cosf(turnRate * stepSeconds);
+    float stepSin = sinf(turnRate * stepSeconds);
     for (int elapsedMs = BOUNCE_PREDICTION_STEP_MS; elapsedMs <= BOUNCE_PREDICTION_MAX_MS;
          elapsedMs += BOUNCE_PREDICTION_STEP_MS)
     {
@@ -664,8 +728,17 @@ int opencj_predictBounceMs(const float *origin, const float *velocity,
         next[2] = position[2] +
                   (predictedVelocity[2] - 0.5f * BOUNCE_PREDICTION_GRAVITY * stepSeconds) * stepSeconds;
         predictedVelocity[2] -= BOUNCE_PREDICTION_GRAVITY * stepSeconds;
-        predictedVelocity[0] += horizontalAcceleration[0] * stepSeconds;
-        predictedVelocity[1] += horizontalAcceleration[1] * stepSeconds;
+        float horizontalSpeed = sqrtf(predictedVelocity[0] * predictedVelocity[0] +
+                                      predictedVelocity[1] * predictedVelocity[1]);
+        float turnedX = predictedVelocity[0] * stepCos - predictedVelocity[1] * stepSin;
+        float turnedY = predictedVelocity[0] * stepSin + predictedVelocity[1] * stepCos;
+        if (horizontalSpeed >= 1.0f)
+        {
+            turnedX += speedGain * stepSeconds * predictedVelocity[0] / horizontalSpeed;
+            turnedY += speedGain * stepSeconds * predictedVelocity[1] / horizontalSpeed;
+        }
+        predictedVelocity[0] = turnedX + horizontalAcceleration[0] * stepSeconds;
+        predictedVelocity[1] = turnedY + horizontalAcceleration[1] * stepSeconds;
         trace_t hit;
         G_TraceCapsule(&hit, position, mins, maxs, next, passEntityNum, PLAYER_MOVEMENT_CONTENTS);
         if (hit.startsolid || hit.allsolid)
@@ -701,12 +774,21 @@ int opencj_predictBounceMs(const float *origin, const float *velocity,
     return -1;
 }
 
+int opencj_predictBounceMs(const float *origin, const float *velocity,
+                           const float *horizontalAcceleration, const float *mins,
+                           const float *maxs, int passEntityNum)
+{
+    return opencj_predictCurvedBounceMs(origin, velocity, horizontalAcceleration, 0, 0, mins, maxs,
+                                        passEntityNum);
+}
+
 // GSC: self predictBounceMs(). Milliseconds until the player, still gaining speed
 // (and after a strafe switch turning) as in the last 150 ms
 // (opencj_getRecentAirAcceleration), first touches a face steep
-// enough to bounce on (opencj_predictBounceMs); -1 when the fall first touches
-// other ground, a wall or nothing within 1.5 s, or when the player is not in
-// the air.
+// enough to bounce on (opencj_predictBounceMs); when that finds none, the same
+// carrying the curve since the last strafe switch (opencj_getAirCurve). -1 when
+// the fall first touches other ground, a wall or nothing within 1.5 s, or when
+// the player is not in the air.
 static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
 {
     if (!isClientEntity(arg))
@@ -729,9 +811,19 @@ static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
         horizontalAcceleration[0] = measuredX;
         horizontalAcceleration[1] = measuredY;
     }
-    Scr_AddInt(opencj_predictBounceMs(playerState->origin, playerState->velocity,
-                                      horizontalAcceleration, player->r.mins, player->r.maxs,
-                                      playerState->clientNum));
+    int bounceMs = opencj_predictBounceMs(playerState->origin, playerState->velocity,
+                                          horizontalAcceleration, player->r.mins, player->r.maxs,
+                                          playerState->clientNum);
+    float speedGain = 0;
+    float turnRate = 0;
+    if (bounceMs < 0 && opencj_getAirCurve(arg.entnum, playerState, &speedGain, &turnRate))
+    {
+        const float noAcceleration[2] = {0, 0};
+        bounceMs = opencj_predictCurvedBounceMs(playerState->origin, playerState->velocity,
+                                                noAcceleration, speedGain, turnRate, player->r.mins,
+                                                player->r.maxs, playerState->clientNum);
+    }
+    Scr_AddInt(bounceMs);
 }
 
 // GSC: self setAutoRPGShot(<ms>). Auto RPG "full": the RPG should fire this many
