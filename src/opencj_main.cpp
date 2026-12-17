@@ -77,6 +77,15 @@ static bool opencj_historyInputValid[MAX_CLIENTS];
 bool opencj_clientOnGround[MAX_CLIENTS];
 // Height monitoring
 static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
+// RPG aim (tutorial assist): the rocket and its push leave along the assist's
+// aim instead of the player's view (Ext_AimRPGShot). Off when a player connects.
+static bool opencj_rpgAimEnabled[MAX_CLIENTS];
+// Pitch of the aim: down as far as the game lets a player look (player_view_pitch_down).
+static const float RPG_AIM_DOWN_PITCH = 85.0f;
+// Facing more than 90 degrees away from the horizontal velocity at least this
+// fast, the aim is level: the push then speeds the player up along the velocity.
+// Slower, the view's direction relative to the motion means little; aim down.
+static const float RPG_AIM_BEHIND_MIN_SPEED = 100.0f;
 
 // Player objectives
 objective_t opencj_playerObjectives[MAX_CLIENTS][16];
@@ -322,6 +331,72 @@ static void PlayerCmd_allowElevate(scr_entref_t arg)
             opencj_isPlayerElevating[entityNum] = false;
         }
     }
+}
+
+// The pitch the RPG aim assist fires at for this player now: level while the view
+// faces away from the horizontal velocity (more than 90 degrees, at least
+// RPG_AIM_BEHIND_MIN_SPEED), otherwise RPG_AIM_DOWN_PITCH (positive is down).
+static float opencj_rpgAimPitch(const playerState_t *playerState)
+{
+    float velocityX = playerState->velocity[0];
+    float velocityY = playerState->velocity[1];
+    float horizontalSpeed = sqrtf(velocityX * velocityX + velocityY * velocityY);
+    if (!(horizontalSpeed >= RPG_AIM_BEHIND_MIN_SPEED))
+    {
+        return RPG_AIM_DOWN_PITCH;
+    }
+    float viewYawRadians = playerState->viewangles[1] * float(M_PI / 180.0);
+    float alongVelocity = cosf(viewYawRadians) * velocityX + sinf(viewYawRadians) * velocityY;
+    bool facesBehind = alongVelocity < 0;
+    if (facesBehind)
+    {
+        return 0.0f;
+    }
+    return RPG_AIM_DOWN_PITCH;
+}
+
+// GSC: self setRPGAim(<enabled>). Turns the RPG aim assist on or off for this
+// player: while on, every rocket and its push leave at the pitch of
+// getRPGAimPitch() along the view's yaw, whatever the view's pitch. Returns true.
+// Off when a player connects to the slot.
+static void PlayerCmd_SetRPGAim(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    opencj_rpgAimEnabled[arg.entnum] = Scr_GetInt(0) != 0;
+    Scr_AddBool(qtrue);
+}
+
+// GSC: self isRPGAim(). Whether the RPG aim assist is on for this player.
+static void PlayerCmd_IsRPGAim(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    Scr_AddBool(opencj_rpgAimEnabled[arg.entnum]);
+}
+
+// GSC: self getRPGAimPitch(). The pitch in degrees (positive is down) the RPG aim
+// assist would fire at now: 0 while facing away from the motion, else 85.
+static void PlayerCmd_GetRPGAimPitch(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    gentity_t *player = &g_entities[arg.entnum];
+    if (!player->client)
+    {
+        Scr_AddFloat(RPG_AIM_DOWN_PITCH);
+        return;
+    }
+    Scr_AddFloat(opencj_rpgAimPitch(&player->client->ps));
 }
 
 static void PlayerCmd_EnableWASDCallback(scr_entref_t arg)
@@ -666,6 +741,7 @@ void opencj_init(void)
     {
         opencj_initMovement(clientNum);
         gsc_saveposition_initclient(clientNum);
+        opencj_rpgAimEnabled[clientNum] = false;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -776,6 +852,9 @@ void opencj_addMethodsAndFunctions(void)
     Scr_AddMethod("getspectatorlist",       Gsc_GetFollowersAndMe,              qfalse);
     Scr_AddMethod("followplayer",           PlayerCmd_FollowPlayer,             qfalse);
     Scr_AddMethod("allowelevate",           PlayerCmd_allowElevate,             qfalse);
+    Scr_AddMethod("setrpgaim",              PlayerCmd_SetRPGAim,                qfalse);
+    Scr_AddMethod("getrpgaimpitch",         PlayerCmd_GetRPGAimPitch,           qfalse);
+    Scr_AddMethod("isrpgaim",               PlayerCmd_IsRPGAim,                 qfalse);
     Scr_AddMethod("enablewasdcallback",     PlayerCmd_EnableWASDCallback,       qfalse);
     Scr_AddMethod("disablewasdcallback",    PlayerCmd_DisableWASDCallback,      qfalse);
     Scr_AddMethod("player_onconnect",       opencj_onConnect,                   qfalse);
@@ -815,6 +894,7 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_previousButtons[id.entnum] = 0;
     memset(&opencj_playerMovement[id.entnum], 0, sizeof(opencj_playerMovement[id.entnum]));
     opencj_clientOnGround[id.entnum] = false;
+    opencj_rpgAimEnabled[id.entnum] = false;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1361,6 +1441,30 @@ void Ext_RPGFiredCallback(gentity_t *player, gentity_t *rpg)
         int threadId = Scr_ExecEntThread(player, callback, 4);
         Scr_FreeThread(threadId);
     }
+}
+
+// Called by ASM in FireWeapon just before Weapon_RocketLauncher_Fire, only for
+// rocket launchers. With the RPG aim assist on, replaces the shot's forward,
+// right and up vectors (the first three of weaponParms, built from the gun's
+// angles) with the assist's aim along the view's yaw; the rocket's spread is
+// then applied around that aim and the stock push uses it.
+void Ext_AimRPGShot(gentity_t *shooter, float *weaponParms)
+{
+    int clientNum = shooter->s.number;
+    bool isClientSlot = clientNum >= 0 && clientNum < MAX_CLIENTS && shooter->client;
+    if (!isClientSlot || !opencj_rpgAimEnabled[clientNum])
+    {
+        return;
+    }
+    const playerState_t *playerState = &shooter->client->ps;
+    vec3_t aimAngles;
+    aimAngles[0] = opencj_rpgAimPitch(playerState);
+    aimAngles[1] = playerState->viewangles[1];
+    aimAngles[2] = 0.0f;
+    float *forward = weaponParms;
+    float *right = weaponParms + 3;
+    float *up = weaponParms + 6;
+    AngleVectors(aimAngles, forward, right, up);
 }
 
 void Ext_WeaponFiredCallback(gentity_t *player)

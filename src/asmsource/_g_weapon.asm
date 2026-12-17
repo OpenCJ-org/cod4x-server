@@ -55,6 +55,7 @@
 	extern G_AntiLag_RestoreClientPos
 	extern Bot_SetBotWeapon
 	extern Ext_RPGFiredCallback
+	extern Ext_AimRPGShot
 	extern Ext_WeaponFiredCallback
 
 ;Exports of g_weapon:
@@ -648,6 +649,19 @@ FireWeapon_80:
 	mov eax, [ebx+0xc4]
 	mov [esp+0x4], eax
 	mov [esp], ebx
+; OpenCJ marker (RPG aim assist)
+; ebx = shooter, esi = weaponParms (forward, right, up first). The arguments
+; above are already on the stack; pushad and the call stay below them.
+    pushad                      ; Keep every register for the call below
+    mov edi, esp                ; edi survives the C call; restores esp for popad
+    and esp, 0xfffffff0         ; Align the stack: the C code may use aligned SSE stores
+    sub esp, 0x8                ; Keep 16-byte alignment after the two arguments
+    push esi                    ; Pass float* weaponParms (reverse order)
+    push ebx                    ; Pass gentity_s* shooter
+    call Ext_AimRPGShot
+    mov esp, edi
+    popad
+; End marker (RPG aim assist)
 	call Weapon_RocketLauncher_Fire
 ; Ridgepig marker for convenient searches (callback for RPG fired)
 ; The function Weapon_RocketLauncher_Fire puts the RPG entity into eax
