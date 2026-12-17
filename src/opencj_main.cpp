@@ -80,45 +80,29 @@ static float opencj_clientMaxHeight[MAX_CLIENTS] = {0};
 // RPG aim (tutorial assist): the rocket and its push leave along the assist's
 // aim instead of the player's view (Ext_AimRPGShot). Off when a player connects.
 static bool opencj_rpgAimEnabled[MAX_CLIENTS];
-// Auto RPG "full" (tutorial assist): the server fires the RPG in the command of a
-// real bounce (opencj_autoFireRPG). Off when a player connects.
+// Auto RPG "full" (tutorial assist): the player's own fire key is pressed for
+// them, timed so that the RPG fires a set time after the predicted bounce
+// (opencj_updateAutoRPGClick). Off when a player connects.
 static bool opencj_autoRPGEnabled[MAX_CLIENTS];
-// A real bounce whose shot waits until the player has left its face: the push
-// of a shot in the bounce command meets the face again in the next command,
-// which turns part of it into speed along the face (engine measurements on
-// capped bounces: one frame later gives 3-9 units more height), and on
-// 2026-12-16 the player's own slightly late shots went higher than Full's.
-struct AutoRPGPendingShot
-{
-    bool pending;
-    int bounceCommandTime;
-    float faceNormal[3];
-};
-static AutoRPGPendingShot opencj_autoRPGPending[MAX_CLIENTS];
-// The player counts as on the face while a hull trace this far towards it
-// hits something; after this long the shot goes anyway (a shot loses about
-// 0.064 units of height per millisecond late, measured).
-static const float AUTO_RPG_FACE_CLEARANCE = 2.0f;
-static const int AUTO_RPG_MAX_WAIT_MS = 50;
-// playerState_t.weaponstate of a weapon that may fire (stock weaponstate_t
-// WEAPON_READY), and of one firing (WEAPON_FIRING, as PM_Weapon sets it).
-static const int WEAPON_STATE_READY = 0;
-static const int WEAPON_STATE_FIRING = 5;
-// What PM_Weapon gives the client for a shot, so the server's own shot looks like
-// one: the fire events (stock EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT), the view
-// model's fire animations from the hip and aimed down the sight (each with its
-// last-shot variant), the sight fraction above which a shot counts as aimed, the
-// animation toggle bit that restarts an animation, and the highest pm_type that
-// animates the weapon (read from asmsource/_bg_weapons.asm).
-static const int EVENT_FIRE_WEAPON = 0x1a;
-static const int EVENT_FIRE_WEAPON_LASTSHOT = 0x1b;
-static const int WEAPON_ANIM_HIP_FIRE = 2;
-static const int WEAPON_ANIM_HIP_FIRE_LASTSHOT = 3;
-static const int WEAPON_ANIM_ADS_FIRE = 5;
-static const int WEAPON_ANIM_ADS_FIRE_LASTSHOT = 6;
-static const float WEAPON_ADS_FIRE_FRACTION = 0.75f;
-static const int WEAPON_ANIM_TOGGLE_BIT = 0x200;
-static const int MAX_ANIMATED_PM_TYPE = 6;
+// The command time at which the click is sent (0: none), set by the script from
+// the predicted bounce.
+static int opencj_autoRPGClickAt[MAX_CLIENTS];
+// How long from a click's send to the first command with the fire key down,
+// in milliseconds of command time: smoothed over the clicks measured so far.
+static float opencj_autoRPGClickDelayMs[MAX_CLIENTS];
+static bool opencj_autoRPGClickMeasuring[MAX_CLIENTS];
+static int opencj_autoRPGClickSentAt[MAX_CLIENTS];
+// Until measured: about a ping and the client's next frame. A new measurement
+// moves the estimate by this share.
+static const float AUTO_RPG_DEFAULT_CLICK_DELAY_MS = 80.0f;
+static const float AUTO_RPG_CLICK_DELAY_WEIGHT = 0.3f;
+// A measured delay above this is a click the client acted on late (a menu in
+// the way); it is not learned.
+static const int AUTO_RPG_MAX_CLICK_DELAY_MS = 400;
+// The fire key's bit in usercmd_t.buttons.
+static const int BUTTON_FIRE = 1;
+// rpgaim.gsc's onAutoRPGClick, which sends the click through the client command menu.
+static int opencj_autoRPGClickHandler;
 // Pitch of the aim: down as far as the game lets a player look (player_view_pitch_down).
 static const float RPG_AIM_DOWN_PITCH = 85.0f;
 // Facing more than 90 degrees away from the horizontal velocity at least this
@@ -420,7 +404,7 @@ static void PlayerCmd_SetAutoRPG(scr_entref_t arg)
         return;
     }
     opencj_autoRPGEnabled[arg.entnum] = Scr_GetInt(0) != 0;
-    opencj_autoRPGPending[arg.entnum].pending = false;
+    opencj_autoRPGClickAt[arg.entnum] = 0;
     Scr_AddBool(qtrue);
 }
 
@@ -494,6 +478,42 @@ static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
         position[2] = next[2];
     }
     Scr_AddInt(-1);
+}
+
+// GSC: self setAutoRPGShot(<ms>). Auto RPG "full": the RPG should fire this many
+// milliseconds after the player's latest command (the predicted bounce plus the
+// wanted delay); -1 cancels. The click is planned the sight's remaining time and
+// the measured click delay earlier, and sent with the command that reaches that
+// time (at once when it has passed). Returns the planned click's milliseconds
+// from the latest command, or -1.
+static void PlayerCmd_SetAutoRPGShot(scr_entref_t arg)
+{
+    if (!isClientEntity(arg))
+    {
+        Scr_ObjectError("Not a player");
+        return;
+    }
+    int clientNum = arg.entnum;
+    int shotInMs = Scr_GetInt(0);
+    gentity_t *player = &g_entities[clientNum];
+    if (shotInMs < 0 || !player->client || player->client->ps.weapon <= 0)
+    {
+        opencj_autoRPGClickAt[clientNum] = 0;
+        Scr_AddInt(-1);
+        return;
+    }
+    const playerState_t *playerState = &player->client->ps;
+    WeaponDef *weaponDef = BG_GetWeaponDef(playerState->weapon);
+    float sightMs = weaponDef->iAdsTransInTime * (1.0f - playerState->fWeaponPosFrac);
+    int clickInMs = int(shotInMs - sightMs - opencj_autoRPGClickDelayMs[clientNum]);
+    if (clickInMs < 0)
+    {
+        clickInMs = 0;
+    }
+    // 0 means none, so a click due at command time 0 is sent a millisecond later.
+    int clickAt = playerState->commandTime + clickInMs;
+    opencj_autoRPGClickAt[clientNum] = clickAt != 0 ? clickAt : 1;
+    Scr_AddInt(clickInMs);
 }
 
 // GSC: self isAutoRPG(). Whether the automatic RPG shot on a bounce is on.
@@ -879,7 +899,9 @@ void opencj_init(void)
         gsc_saveposition_initclient(clientNum);
         opencj_rpgAimEnabled[clientNum] = false;
         opencj_autoRPGEnabled[clientNum] = false;
-        opencj_autoRPGPending[clientNum].pending = false;
+        opencj_autoRPGClickAt[clientNum] = 0;
+        opencj_autoRPGClickDelayMs[clientNum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
+        opencj_autoRPGClickMeasuring[clientNum] = false;
     }
     // Init callbacks
     opencj_callbacks[OPENCJ_CB_MOVEMENTSTATE] = GScr_LoadScriptAndLabel(
@@ -902,6 +924,7 @@ void opencj_init(void)
     opencj_callbacks[OPENCJ_CB_FPSCHANGE] 				= GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_FPSChange", 				qfalse);
     opencj_callbacks[OPENCJ_CB_ONGROUND_CHANGE]         = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_OnGroundChange",            qfalse);
     opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED]          = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_PlayerBounced",             qfalse);
+    opencj_autoRPGClickHandler = GScr_LoadScriptAndLabel("opencj/rpgaim", "onAutoRPGClick", qfalse);
     opencj_callbacks[OPENCJ_CB_ON_PLAYER_ELE]           = GScr_LoadScriptAndLabel("maps/mp/gametypes/_callbacksetup", "CodeCallback_OnElevate",                 qfalse);
     opencj_callbacks[OPENCJ_CB_FASTFRAMES] = GScr_LoadScriptAndLabel(
         "maps/mp/gametypes/_callbacksetup", "CodeCallback_FastFrames", qfalse);
@@ -996,6 +1019,7 @@ void opencj_addMethodsAndFunctions(void)
     Scr_AddMethod("setautorpg",             PlayerCmd_SetAutoRPG,               qfalse);
     Scr_AddMethod("isautorpg",              PlayerCmd_IsAutoRPG,                qfalse);
     Scr_AddMethod("predictbouncems",        PlayerCmd_PredictBounceMs,          qfalse);
+    Scr_AddMethod("setautorpgshot",         PlayerCmd_SetAutoRPGShot,           qfalse);
     Scr_AddMethod("enablewasdcallback",     PlayerCmd_EnableWASDCallback,       qfalse);
     Scr_AddMethod("disablewasdcallback",    PlayerCmd_DisableWASDCallback,      qfalse);
     Scr_AddMethod("player_onconnect",       opencj_onConnect,                   qfalse);
@@ -1037,7 +1061,9 @@ static void opencj_onConnect(scr_entref_t id)
     opencj_clientOnGround[id.entnum] = false;
     opencj_rpgAimEnabled[id.entnum] = false;
     opencj_autoRPGEnabled[id.entnum] = false;
-    opencj_autoRPGPending[id.entnum].pending = false;
+    opencj_autoRPGClickAt[id.entnum] = 0;
+    opencj_autoRPGClickDelayMs[id.entnum] = AUTO_RPG_DEFAULT_CLICK_DELAY_MS;
+    opencj_autoRPGClickMeasuring[id.entnum] = false;
 }
 
 void opencj_invalidateMovementInput(int clientNum)
@@ -1219,114 +1245,35 @@ static void reportFastFrames(client_t *client, const usercmd_t *movementCommand)
     }
 }
 
-// The engine's FireWeapon (asmsource/_g_weapon.asm): fires the entity's current weapon.
-extern "C" void FireWeapon(gentity_t *ent, int gameTime);
-// The engine's PM_AddEvent (asmsource/_bg_pmove.asm): a predictable player event.
-extern "C" void PM_AddEvent(playerState_t *playerState, int newEvent);
-
-// Fires the rocket launcher in the player's hands for the tutorial's Auto RPG
-// "full" (opencj_updateAutoRPG decides when). Only a launcher that could fire
-// now does: ready,
-// with a rocket in its clip. The shot is FireWeapon's, as for a click (aim
-// assist, push, the RPG callback and its run rules), and takes the rocket and
-// the fire time as PM_Weapon does; the client learns of it from the snapshot.
-static void opencj_autoFireRPG(gentity_t *player)
+// Auto RPG "full": sends the planned click with the command that reaches its
+// time, in a snapshot of its own so it does not wait for the server frame, and
+// learns from the first command with the fire key down how long a click takes.
+static void opencj_updateAutoRPGClick(client_t *client, const usercmd_t *command)
 {
-    if (!player || !player->client)
+    int clientNum = client->gentity->s.number;
+    if (opencj_autoRPGClickMeasuring[clientNum] && (command->buttons & BUTTON_FIRE))
+    {
+        opencj_autoRPGClickMeasuring[clientNum] = false;
+        long long measuredMs = static_cast<long long>(command->serverTime) -
+                               opencj_autoRPGClickSentAt[clientNum];
+        if (measuredMs >= 0 && measuredMs <= AUTO_RPG_MAX_CLICK_DELAY_MS)
+        {
+            float &delayMs = opencj_autoRPGClickDelayMs[clientNum];
+            delayMs += AUTO_RPG_CLICK_DELAY_WEIGHT * (float(measuredMs) - delayMs);
+        }
+    }
+    int clickAt = opencj_autoRPGClickAt[clientNum];
+    bool due = clickAt != 0 && command->serverTime >= clickAt;
+    if (!due || !opencj_autoRPGEnabled[clientNum] || !opencj_autoRPGClickHandler)
     {
         return;
     }
-    playerState_t *playerState = &player->client->ps;
-    int weapon = playerState->weapon;
-    if (weapon <= 0)
-    {
-        return;
-    }
-    WeaponDef *weaponDef = BG_GetWeaponDef(weapon);
-    bool isLauncher = weaponDef && weaponDef->weapClass == WEAPCLASS_ROCKETLAUNCHER;
-    bool isReady = playerState->weaponstate == WEAPON_STATE_READY &&
-                   playerState->weaponTime <= 0;
-    if (!isLauncher || !isReady)
-    {
-        return;
-    }
-    int clipIndex = weaponDef->iClipIndex;
-    bool hasRocket = clipIndex >= 0 && clipIndex < 128 && playerState->ammoclip[clipIndex] > 0;
-    if (!hasRocket)
-    {
-        return;
-    }
-    playerState->ammoclip[clipIndex]--;
-    playerState->weaponstate = WEAPON_STATE_FIRING;
-    playerState->weaponTime = weaponDef->iFireTime;
-    // The client sees the shot as its own: the fire animation and the fire event
-    // (flash, sound, kick), as PM_Weapon sets them. The event is added after this
-    // command's ClientEvents, so the server does not fire a second time for it.
-    bool isLastShot = playerState->ammoclip[clipIndex] == 0;
-    bool isAimed = playerState->fWeaponPosFrac > WEAPON_ADS_FIRE_FRACTION;
-    int fireAnim = isLastShot ? WEAPON_ANIM_HIP_FIRE_LASTSHOT : WEAPON_ANIM_HIP_FIRE;
-    if (isAimed)
-    {
-        fireAnim = isLastShot ? WEAPON_ANIM_ADS_FIRE_LASTSHOT : WEAPON_ANIM_ADS_FIRE;
-    }
-    if (playerState->pm_type <= MAX_ANIMATED_PM_TYPE)
-    {
-        int toggle = (playerState->weapAnim & WEAPON_ANIM_TOGGLE_BIT) ^ WEAPON_ANIM_TOGGLE_BIT;
-        playerState->weapAnim = toggle | fireAnim;
-    }
-    PM_AddEvent(playerState, isLastShot ? EVENT_FIRE_WEAPON_LASTSHOT : EVENT_FIRE_WEAPON);
-    FireWeapon(player, playerState->commandTime);
-}
-
-// Whether the player still touches the face of the bounce: a short hull trace
-// towards it.
-static bool opencj_touchesFace(gentity_t *player, const float *faceNormal)
-{
-    const playerState_t *playerState = &player->client->ps;
-    vec3_t towardsFace;
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        towardsFace[axis] = playerState->origin[axis] - faceNormal[axis] * AUTO_RPG_FACE_CLEARANCE;
-    }
-    trace_t hit;
-    G_TraceCapsule(&hit, playerState->origin, player->r.mins, player->r.maxs, towardsFace,
-                   playerState->clientNum, PLAYER_MOVEMENT_CONTENTS);
-    return hit.startsolid || hit.fraction < 1.0f;
-}
-
-// Auto RPG "full": after a real bounce, fires on the first command that ends
-// off the bounce face, or AUTO_RPG_MAX_WAIT_MS after the bounce.
-static void opencj_updateAutoRPG(gentity_t *player, bool bounced, int commandTime)
-{
-    int clientNum = player->s.number;
-    AutoRPGPendingShot &shot = opencj_autoRPGPending[clientNum];
-    if (!opencj_autoRPGEnabled[clientNum])
-    {
-        shot.pending = false;
-        return;
-    }
-    if (bounced)
-    {
-        shot.pending = opencj_bounceLastFaceNormal(clientNum, shot.faceNormal);
-        shot.bounceCommandTime = commandTime;
-        return;
-    }
-    if (!shot.pending)
-    {
-        return;
-    }
-    if (player->client->ps.groundEntityNum != ENTITYNUM_NONE)
-    {
-        shot.pending = false;
-        return;
-    }
-    long long waitedMs = static_cast<long long>(commandTime) - shot.bounceCommandTime;
-    if (waitedMs < AUTO_RPG_MAX_WAIT_MS && opencj_touchesFace(player, shot.faceNormal))
-    {
-        return;
-    }
-    shot.pending = false;
-    opencj_autoFireRPG(player);
+    opencj_autoRPGClickAt[clientNum] = 0;
+    opencj_autoRPGClickMeasuring[clientNum] = true;
+    opencj_autoRPGClickSentAt[clientNum] = command->serverTime;
+    short thread = Scr_ExecEntThread(client->gentity, opencj_autoRPGClickHandler, 0);
+    Scr_FreeThread(thread);
+    SV_SendClientSnapshotNow(client);
 }
 
 void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
@@ -1482,7 +1429,7 @@ void opencj_onClientMoveCommand(client_t *client, usercmd_t *ucmd)
         // ("mini bounce"), a slide or a fall onto the face is not a bounce. The
         // bounce hooks sort the contact during this command (server-ext/opencj_bounce.cpp).
         bool bounced = opencj_bounceTakeRealBounce(clientNum);
-        opencj_updateAutoRPG(client->gentity, bounced, gclient->sess.cmd.serverTime);
+        opencj_updateAutoRPGClick(client, ucmd);
         if (bounced && opencj_callbacks[OPENCJ_CB_PLAYER_BOUNCED])
         {
             Scr_AddInt(gclient->sess.cmd.serverTime);
