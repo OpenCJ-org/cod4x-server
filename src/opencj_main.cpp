@@ -443,9 +443,12 @@ static const float BOUNCE_PREDICTION_ACCELERATION_SHARE = 0.5f;
 static const float BOUNCE_PREDICTION_MAX_ACCELERATION = 1200.0f;
 // A bounce at the foot of a face, just above the floor, is decided by a few
 // units: a predicted landing this close in front of a bounce face counts as
-// reaching the face (most recorded approaches were predicted to land 5-40
-// units short and bounced).
-static const float BOUNCE_PREDICTION_NEAR_MISS_UNITS = 40.0f;
+// reaching the face. Recorded approaches were predicted to land 5-40 units
+// short and bounced, but with 40 the click also came for landings short of
+// the face that then fired into the floor too often (demo meh, 2026-12-17).
+// With 30 every recorded approach to the mp_blue2 bounce is still found half a
+// second ahead; with 20 one of them mostly was not.
+static const float BOUNCE_PREDICTION_NEAR_MISS_UNITS = 30.0f;
 // The landing is traced forward from this far above the floor it hit.
 static const float BOUNCE_PREDICTION_NEAR_MISS_LIFT = 1.0f;
 
