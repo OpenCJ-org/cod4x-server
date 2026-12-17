@@ -427,15 +427,16 @@ static const float BOUNCE_PREDICTION_GRAVITY = 710.0f;
 static const float BOUNCE_FACE_MIN_NORMAL_Z = 0.1f;
 static const float WALKABLE_MIN_NORMAL_Z = 0.7f;
 // The player keeps strafing until the bounce, so the prediction carries the
-// recent horizontal acceleration forward: measured over this window, and only
-// this share of it, since the gain falls as the speed grows and a strafe switch
-// turns the other way. On 13 recorded approaches to one bounce (mp_blue2,
-// 2026-12-17), 540-640 ms before it, the free fall without acceleration found
-// 6 in time; with half the acceleration all 13, within -31 to +34 ms (5th to
-// 95th percentile), where the full acceleration was 21 ms early in the middle.
+// recent speed gain forward: the part of the horizontal acceleration along the
+// velocity, measured over this window. Not the turn: a strafe switch before the
+// bounce turns the other way, and carrying the old side's turn forward missed
+// the face (demo weirdflick, 2026-12-17: 3 of 4 approaches found only 325-420
+// ms ahead, too late for the sight). On 21 recorded approaches to three
+// bounces (mp_blue2), 540-640 ms before them, the speed gain found 20 within
+// -45 to +18 ms (5th to 95th percentile); half the whole acceleration found 18,
+// the free fall without acceleration 6 of the first 13.
 static const int BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS = 150;
 static const int BOUNCE_PREDICTION_MIN_ACCELERATION_WINDOW_MS = 50;
-static const float BOUNCE_PREDICTION_ACCELERATION_SHARE = 0.5f;
 // Air strafing changes the horizontal velocity by a few hundred units per
 // second each second (up to about 450 measured, with the rounding gain). More
 // over the window means a wall, a bounce or a load changed it, which does not
@@ -443,12 +444,12 @@ static const float BOUNCE_PREDICTION_ACCELERATION_SHARE = 0.5f;
 static const float BOUNCE_PREDICTION_MAX_ACCELERATION = 1200.0f;
 // A bounce at the foot of a face, just above the floor, is decided by a few
 // units: a predicted landing this close in front of a bounce face counts as
-// reaching the face. Recorded approaches were predicted to land 5-40 units
-// short and bounced, but with 40 the click also came for landings short of
-// the face that then fired into the floor too often (demo meh, 2026-12-17).
-// With 30 every recorded approach to the mp_blue2 bounce is still found half a
-// second ahead; with 20 one of them mostly was not.
-static const float BOUNCE_PREDICTION_NEAR_MISS_UNITS = 30.0f;
+// reaching the face. With the speed gain in the prediction, 15 finds as many
+// recorded bounces in time as 30 and cuts the latest predictions (95th
+// percentile +18 ms instead of +35); none finds 5 fewer. Landings a few units
+// short of the face still look like bounces half a second ahead whatever this
+// is (all 6 recorded, also with none): the click cannot tell them apart.
+static const float BOUNCE_PREDICTION_NEAR_MISS_UNITS = 15.0f;
 // The landing is traced forward from this far above the floor it hit.
 static const float BOUNCE_PREDICTION_NEAR_MISS_LIFT = 1.0f;
 
@@ -507,10 +508,12 @@ static void opencj_recordAirVelocity(int clientNum, const playerState_t *playerS
     }
 }
 
-// The player's horizontal acceleration in units per second squared over the
-// last BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS of this flight (less, down to
-// the minimum window, early in a flight). Returns false and leaves the outputs
-// alone when the flight is too young or a contact changed the velocity.
+// The player's horizontal acceleration along the velocity (the speed gain, as a
+// vector along the current velocity) in units per second squared over the last
+// BOUNCE_PREDICTION_ACCELERATION_WINDOW_MS of this flight (less, down to the
+// minimum window, early in a flight). Returns false and leaves the outputs
+// alone when the flight is too young, the player barely moves or a contact
+// changed the velocity.
 static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *playerState,
                                             float *accelerationX, float *accelerationY)
 {
@@ -542,8 +545,17 @@ static bool opencj_getRecentAirAcceleration(int clientNum, const playerState_t *
     {
         return false;
     }
-    *accelerationX = measuredX;
-    *accelerationY = measuredY;
+    float horizontalSpeed = sqrtf(playerState->velocity[0] * playerState->velocity[0] +
+                                  playerState->velocity[1] * playerState->velocity[1]);
+    if (!(horizontalSpeed >= 1.0f))
+    {
+        return false;
+    }
+    float directionX = playerState->velocity[0] / horizontalSpeed;
+    float directionY = playerState->velocity[1] / horizontalSpeed;
+    float speedGain = measuredX * directionX + measuredY * directionY;
+    *accelerationX = speedGain * directionX;
+    *accelerationY = speedGain * directionY;
     return true;
 }
 
@@ -636,8 +648,8 @@ int opencj_predictBounceMs(const float *origin, const float *velocity,
     return -1;
 }
 
-// GSC: self predictBounceMs(). Milliseconds until the player, still strafing as
-// in the last 150 ms (half of that acceleration), first touches a face steep
+// GSC: self predictBounceMs(). Milliseconds until the player, still gaining speed
+// as in the last 150 ms (opencj_getRecentAirAcceleration), first touches a face steep
 // enough to bounce on (opencj_predictBounceMs); -1 when the fall first touches
 // other ground, a wall or nothing within 1.5 s, or when the player is not in
 // the air.
@@ -660,8 +672,8 @@ static void PlayerCmd_PredictBounceMs(scr_entref_t arg)
     float measuredY = 0;
     if (opencj_getRecentAirAcceleration(arg.entnum, playerState, &measuredX, &measuredY))
     {
-        horizontalAcceleration[0] = measuredX * BOUNCE_PREDICTION_ACCELERATION_SHARE;
-        horizontalAcceleration[1] = measuredY * BOUNCE_PREDICTION_ACCELERATION_SHARE;
+        horizontalAcceleration[0] = measuredX;
+        horizontalAcceleration[1] = measuredY;
     }
     Scr_AddInt(opencj_predictBounceMs(playerState->origin, playerState->velocity,
                                       horizontalAcceleration, player->r.mins, player->r.maxs,
